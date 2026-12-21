@@ -1,0 +1,137 @@
+import {
+  BALL_RADIUS,
+  BallBody,
+  CardCollider,
+  FIXED_DT,
+  GoalBlockerPanel,
+  PhysicsEvent,
+  TrajectoryResult,
+  Vec2,
+  Vec3,
+} from '../types/game';
+import { PhysicsEngine } from './PhysicsEngine';
+
+export class TrajectoryPredictor {
+  private readonly engine = new PhysicsEngine();
+
+  /**
+   * Simulates the exact shot using the shared PhysicsEngine so Practice Mode
+   * dotted 3D preview and rebound markers match live shots 1:1.
+   */
+  predict(
+    strikerX: number,
+    strikerZ: number,
+    cardAngle: number,
+    ballStart: Vec2,
+    powerRatio: number,
+    obstacles: CardCollider[],
+    sideRails: boolean,
+    maxSeconds = 3.2,
+    goalBlockers: GoalBlockerPanel[] = []
+  ): TrajectoryResult {
+    const impulse = this.engine.computeShotImpulse(
+      strikerX,
+      strikerZ,
+      cardAngle,
+      ballStart.x,
+      ballStart.z,
+      powerRatio
+    );
+
+    if (!impulse.hit) {
+      return {
+        points: [{ x: ballStart.x, y: BALL_RADIUS, z: ballStart.z }],
+        rebounds: [],
+        outcome: 'whiff',
+        missReason: impulse.reason,
+        loftRatio: impulse.loftRatio,
+      };
+    }
+
+    const ball: BallBody = {
+      x: ballStart.x,
+      y: BALL_RADIUS,
+      z: ballStart.z,
+      vx: impulse.vx,
+      vy: impulse.hopVy,
+      vz: impulse.vz,
+      spinY: impulse.spinY,
+    };
+
+    // Clone obstacle colliders so preview does not mutate live visual wobble state
+    const simObstacles: CardCollider[] = obstacles.map((o) => ({
+      ...o,
+      hitFlash: 0,
+      tiltX: 0,
+      tiltZ: 0,
+      tiltVelX: 0,
+      tiltVelZ: 0,
+    }));
+
+    const points: Vec3[] = [{ x: ball.x, y: ball.y, z: ball.z }];
+    const rebounds: Vec3[] = [];
+    const totalSteps = Math.floor(maxSeconds / FIXED_DT);
+    const events: PhysicsEvent[] = [];
+
+    let outcome: 'goal' | 'out' | 'stopped' = 'stopped';
+
+    for (let step = 0; step < totalSteps; step++) {
+      events.length = 0;
+      const res = this.engine.stepFixed(
+        ball,
+        simObstacles,
+        FIXED_DT,
+        sideRails,
+        false,
+        events,
+        goalBlockers
+      );
+
+      for (let e = 0; e < events.length; e++) {
+        const ev = events[e];
+        if (
+          ev.type === 'card_hit' ||
+          ev.type === 'post_hit' ||
+          ev.type === 'rail_hit' ||
+          ev.type === 'blocker_hit'
+        ) {
+          rebounds.push({ x: ev.x, y: ev.y, z: ev.z });
+          points.push({ x: ball.x, y: ball.y, z: ball.z });
+        }
+      }
+
+      if (step % 4 === 0) {
+        points.push({ x: ball.x, y: ball.y, z: ball.z });
+      }
+
+      if (res.scored) {
+        outcome = 'goal';
+        points.push({ x: ball.x, y: ball.y, z: ball.z });
+        break;
+      }
+
+      if (res.outOfBounds) {
+        outcome = 'out';
+        points.push({ x: ball.x, y: ball.y, z: ball.z });
+        break;
+      }
+
+      const speedSq = ball.vx * ball.vx + ball.vz * ball.vz;
+      if (
+        speedSq < 0.025 &&
+        Math.abs(ball.vy) < 0.05 &&
+        ball.y <= BALL_RADIUS + 0.015
+      ) {
+        points.push({ x: ball.x, y: ball.y, z: ball.z });
+        break;
+      }
+    }
+
+    return {
+      points,
+      rebounds,
+      outcome,
+      loftRatio: impulse.loftRatio,
+    };
+  }
+}

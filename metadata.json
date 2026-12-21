@@ -1,0 +1,6 @@
+{
+  "name": "Paper Strike 3D",
+  "description": "3D tabletop paper football puzzle game. Place your folded cardstock striker, tune angle and spin, compress to charge power, and curve shots past defenders into the goal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
