@@ -3,7 +3,6 @@ import {
   Bookmark,
   Check,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   ChevronUp,
   Compass,
@@ -16,7 +15,6 @@ import {
   Link2,
   Map as MapIcon,
   MoveHorizontal,
-  Play,
   RotateCcw,
   Shirt,
   Star,
@@ -39,7 +37,7 @@ import {
 } from '../types/game';
 import { LockerModal } from './LockerModal';
 import { MapEditorDock } from './MapEditorDock';
-import { MapThumbnail } from './MapThumbnail';
+import { useCustomMapPreviews } from './useCustomMapPreviews';
 import { ReplayDock } from './ReplayDock';
 import { SavedShotsModal } from './SavedShotsModal';
 
@@ -53,7 +51,7 @@ interface UIManagerProps {
 }
 
 const CHAPTERS: Array<{ label: string; minId: number; maxId: number }> = [
-  { label: 'All (1–70)', minId: 1, maxId: 70 },
+  { label: 'All (1–73)', minId: 1, maxId: 73 },
   { label: 'Core (1–15)', minId: 1, maxId: 15 },
   { label: 'Corners (16–25)', minId: 16, maxId: 25 },
   { label: 'Split Goal (26–35)', minId: 26, maxId: 35 },
@@ -61,6 +59,7 @@ const CHAPTERS: Array<{ label: string; minId: number; maxId: number }> = [
   { label: 'Banks (46–55)', minId: 46, maxId: 55 },
   { label: 'Finals (56–65)', minId: 56, maxId: 65 },
   { label: 'Bounce Lab (66–70)', minId: 66, maxId: 70 },
+  { label: 'Desk Fan (71–73)', minId: 71, maxId: 73 },
 ];
 
 export const UIManager: React.FC<UIManagerProps> = ({
@@ -72,9 +71,10 @@ export const UIManager: React.FC<UIManagerProps> = ({
   editorDraft,
 }) => {
   const [dockOpen, setDockOpen] = useState(true);
-  const [showLevelSelect, setShowLevelSelect] = useState(false);
+  const [showLevelSelect, setShowLevelSelect] = useState(() => ['#levels', '#wind'].includes(window.location.hash));
   const [levelTab, setLevelTab] = useState<'campaign' | 'custom'>('campaign');
-  const [chapterIdx, setChapterIdx] = useState(0);
+  const customPreview = useCustomMapPreviews(saveData.customLevels, showLevelSelect && levelTab === 'custom');
+  const [chapterIdx, setChapterIdx] = useState(() => window.location.hash === '#wind' ? CHAPTERS.findIndex(ch => ch.minId === 71) : 0);
   const [showLocker, setShowLocker] = useState(false);
   const [showPitchLight, setShowPitchLight] = useState(false);
   const [showSavedShots, setShowSavedShots] = useState(false);
@@ -182,6 +182,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
           <span className="font-display text-xl font-extrabold italic tracking-wide text-white whitespace-nowrap shrink-0">
             PAPER STRIKE 3D
           </span>
+          <a href="/?online" className="rounded bg-blue-600 px-2 py-1 text-xs font-semibold text-white">Online Play</a>
           <span className="h-4 w-px bg-white/15" aria-hidden="true" />
           <button
             type="button"
@@ -1070,28 +1071,10 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {/* Level Select & My Custom Maps Modal */}
       {showLevelSelect && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-          <div className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-white/15 bg-[#16191F] p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="font-display text-2xl font-bold tracking-wide text-white">
-                  Select Tabletop Challenge
-                </h2>
-                <p className="text-xs text-slate-400">
-                  {levels.length} campaign levels + {saveData.customLevels.length} saved custom maps
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowLevelSelect(false)}
-                className="rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Campaign vs Custom Maps Tabs */}
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+        <div className="fixed inset-0 z-30 grid place-items-center bg-black/60">
+          <div role="dialog" aria-modal="true" aria-label="Select Tabletop Challenge" className="flex h-4/5 w-4/5 min-h-0 flex-col overflow-hidden rounded-xl border border-white/15 bg-[#101519] p-2 shadow-2xl sm:px-[1.6vw] sm:py-3">
+            <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-2 sm:pb-4">
+              <h2 className="mr-auto font-display text-xl font-bold text-white sm:text-3xl">Select Tabletop Challenge</h2>
               <div className="flex gap-2">
                 <button
                   type="button"
@@ -1128,90 +1111,33 @@ export const UIManager: React.FC<UIManagerProps> = ({
                 <MapIcon className="h-3.5 w-3.5" />
                 <span>Create New Map</span>
               </button>
+              {levelTab === 'campaign' && (
+                <select aria-label="Campaign chapter" value={chapterIdx} onChange={(e) => setChapterIdx(Number(e.target.value))}
+                  className="rounded-lg bg-slate-800 px-2 py-1.5 text-xs text-white">
+                  {CHAPTERS.map((ch, idx) => <option key={ch.label} value={idx}>{ch.label}</option>)}
+                </select>
+              )}
+              <button type="button" aria-label="Close level selector" onClick={() => setShowLevelSelect(false)} className="cursor-pointer rounded p-2 text-slate-300 hover:bg-white/10"><X className="h-4 w-4" /></button>
             </div>
 
             {levelTab === 'campaign' ? (
-              <>
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {CHAPTERS.map((ch, idx) => (
-                    <button
-                      key={ch.label}
-                      type="button"
-                      onClick={() => setChapterIdx(idx)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
-                        chapterIdx === idx
-                          ? 'bg-slate-700 text-white'
-                          : 'bg-[#0F1115] text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {ch.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="mt-4 grid flex-1 grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredLevels.map((lvl) => {
-                    const prog = saveData.levels[lvl.id];
-                    const isActive = !currentLevel.isCustom && lvl.id === currentLevel.id;
-                    return (
-                      <button
-                        key={lvl.id}
-                        type="button"
-                        onClick={() => handleSelectLevel(lvl.id)}
-                        className={`flex items-stretch gap-3 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
-                          isActive
-                            ? 'border-blue-500 bg-blue-500/15'
-                            : 'border-white/10 bg-[#0F1115] hover:border-white/25 hover:bg-[#1B1F27]'
-                        }`}
-                      >
-                        <MapThumbnail
-                          ballStart={lvl.ballStart}
-                          obstacles={lvl.obstacles}
-                          sideRails={lvl.sideRails}
-                          goalBlocker={lvl.goalBlocker}
-                          className="h-24 w-16 shrink-0 border border-white/10"
-                        />
-                        <div className="flex min-w-0 flex-1 flex-col justify-between py-0.5">
-                          <div>
-                            <div className="flex items-center justify-between text-xs text-slate-400">
-                              <span className="font-mono tabular-nums">
-                                #{String(lvl.id).padStart(2, '0')}
-                              </span>
-                              <div className="flex gap-0.5">
-                                {[1, 2, 3].map((s) => (
-                                  <Star
-                                    key={s}
-                                    className={`h-3 w-3 ${
-                                      prog && s <= prog.stars
-                                        ? 'fill-amber-400 text-amber-400'
-                                        : 'text-slate-700'
-                                    }`}
-                                  />
-                                ))}
-                              </div>
-                            </div>
-                            <p className="mt-1 truncate font-display text-base font-bold text-white leading-tight">
-                              {lvl.title}
-                            </p>
-                            <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-400">
-                              {lvl.category}
-                              {lvl.goalBlocker && lvl.goalBlocker !== 'none'
-                                ? ` · ${GOAL_BLOCKER_LABELS[lvl.goalBlocker]}`
-                                : ''}
-                            </p>
-                          </div>
-                          <div className="mt-1 flex items-center gap-2 text-[10px] font-mono text-slate-400">
-                            <span>{lvl.obstacles.length} cards</span>
-                            {lvl.sideRails && (
-                              <span className="text-amber-300">· Rails</span>
-                            )}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
+              <div key={chapterIdx} className="mt-3 grid min-h-0 flex-1 auto-rows-max grid-cols-2 content-start gap-2 overflow-y-auto overscroll-contain sm:gap-4">
+                {filteredLevels.map((lvl) => (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    onClick={() => handleSelectLevel(lvl.id)}
+                    aria-current={!currentLevel.isCustom && lvl.id === currentLevel.id ? 'true' : undefined}
+                    className="min-w-0 cursor-pointer overflow-hidden rounded-xl border border-white/15 bg-[#1b2228] text-left hover:border-white/50 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-blue-400 aria-current:border-blue-400"
+                  >
+                    <img src={`${import.meta.env.BASE_URL}level-previews/${lvl.id}.webp`} alt="" width={1080} height={740} loading="lazy" decoding="async" className="block h-auto w-full" />
+                    <span className="flex items-baseline gap-2 px-2 py-2 sm:gap-3 sm:px-4 sm:py-3">
+                      <span className="font-mono text-xs text-slate-400">#{String(lvl.id).padStart(2, '0')}</span>
+                      <span className="font-semibold leading-tight text-white sm:text-xl">{lvl.title}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
             ) : (
               <div className="mt-4 flex-1 overflow-y-auto pr-1">
                 {saveData.customLevels.length === 0 ? (
@@ -1221,98 +1147,35 @@ export const UIManager: React.FC<UIManagerProps> = ({
                       No custom maps saved on this device yet
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                      Design your own defenders, goal blockers, and rebound boards in Map Studio.
+                      Design your own defenders and goal blockers in Map Studio.
                     </p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid grid-cols-2 content-start gap-2 sm:gap-4">
                     {saveData.customLevels.map((c) => (
-                      <div
-                        key={c.customId}
-                        className="flex gap-3 rounded-lg border border-white/10 bg-[#0F1115] p-3"
-                      >
-                        <MapThumbnail
-                          ballStart={c.ballStart}
-                          obstacles={c.obstacles}
-                          sideRails={c.sideRails}
-                          goalBlocker={c.goalBlocker}
-                          className="h-26 w-18 shrink-0 border border-white/10"
-                        />
-                        <div className="flex min-w-0 flex-1 flex-col justify-between">
-                          <div>
-                            <p className="truncate font-display text-lg font-bold text-white">
-                              {c.title}
-                            </p>
-                            <p className="mt-0.5 text-[11px] text-slate-400">
-                              {c.obstacles.length} pieces · {GOAL_BLOCKER_LABELS[c.goalBlocker]}
-                              {c.sideRails ? ' · Side Rails' : ''}
-                            </p>
-                          </div>
-                          <div className="mt-3 flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handlePlayCustomLevel(c)}
-                              className="flex flex-1 items-center justify-center gap-1 rounded bg-[#2563EB] py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8] cursor-pointer"
-                            >
-                              <Play className="h-3.5 w-3.5" />
-                              <span>Play</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowLevelSelect(false);
-                                controller?.enterMapEditor(c);
-                              }}
-                              className="rounded border border-white/15 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => controller?.deleteCustomLevel(c.customId)}
-                              className="rounded border border-red-400/25 px-2.5 py-1.5 text-xs text-red-300 hover:bg-red-500/20 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
+                      <article key={c.customId} className="min-w-0 overflow-hidden rounded-xl border border-white/15 bg-[#1b2228] hover:border-white/50">
+                        <button type="button" aria-label={`Play ${c.title}`} onClick={() => handlePlayCustomLevel(c)}
+                          className="block w-full cursor-pointer text-left">
+                          <span className="block aspect-[1080/740] bg-[#15211e]">
+                            {customPreview(c) && <img src={customPreview(c)} alt="" width={1080} height={740} className="block h-auto w-full" />}
+                          </span>
+                          <span className="block break-words px-2 pt-2 font-semibold leading-tight text-white sm:px-4 sm:pt-3 sm:text-xl">{c.title}</span>
+                        </button>
+                        <div className="flex justify-end gap-2 px-2 pb-2 sm:px-4">
+                          <button type="button" aria-label={`Edit ${c.title}`} title="Edit" onClick={() => {
+                            setShowLevelSelect(false);
+                            controller?.enterMapEditor(c);
+                          }} className="cursor-pointer rounded p-2 text-slate-300 hover:bg-white/10"><Edit3 className="h-4 w-4" /></button>
+                          <button type="button" aria-label={`Delete ${c.title}`} title="Delete" onClick={() => controller?.deleteCustomLevel(c.customId)}
+                            className="cursor-pointer rounded p-2 text-red-300 hover:bg-white/10"><Trash2 className="h-4 w-4" /></button>
                         </div>
-                      </div>
+                      </article>
                     ))}
                   </div>
                 )}
               </div>
             )}
 
-            {levelTab === 'campaign' && (
-              <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSelectLevel(Math.max(1, currentLevel.id - 1))
-                  }
-                  disabled={currentLevel.isCustom || currentLevel.id <= 1}
-                  className="flex items-center gap-1 text-xs font-medium text-slate-300 hover:text-white disabled:opacity-40 cursor-pointer"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  <span>Previous</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSelectLevel(
-                      Math.min(levels.length, currentLevel.id + 1)
-                    )
-                  }
-                  disabled={
-                    currentLevel.isCustom || currentLevel.id >= levels.length
-                  }
-                  className="flex items-center gap-1 text-xs font-medium text-slate-300 hover:text-white disabled:opacity-40 cursor-pointer"
-                >
-                  <span>Next</span>
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}

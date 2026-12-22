@@ -120,6 +120,7 @@ export interface ObstacleCardDef {
 }
 
 export interface LevelData {
+  wind?: number; // Horizontal acceleration on airborne balls, in pitch units/s².
   id: number;
   title: string;
   subtitle: string;
@@ -230,6 +231,7 @@ export interface SavedShot extends ShotSetupParams {
 }
 
 export interface ReplayRecording {
+  goalCrossing?: { x: number; y: number };
   id: string;
   levelId: number;
   levelTitle: string;

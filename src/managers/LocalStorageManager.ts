@@ -61,7 +61,10 @@ export class LocalStorageManager {
             ? Math.max(0.35, Math.min(1.3, parsed.lightingLevel))
             : DEFAULT_LIGHTING_LEVEL,
         customLevels: Array.isArray(parsed.customLevels)
-          ? parsed.customLevels
+          ? parsed.customLevels.map((level) => ({
+              ...level,
+              obstacles: level.obstacles.filter((o) => o.role !== 'board'),
+            }))
           : [],
         savedShots: Array.isArray(parsed.savedShots) ? parsed.savedShots : [],
       };

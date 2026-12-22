@@ -27,7 +27,8 @@ export class TrajectoryPredictor {
     obstacles: CardCollider[],
     sideRails: boolean,
     maxSeconds = 3.2,
-    goalBlockers: GoalBlockerPanel[] = []
+    goalBlockers: GoalBlockerPanel[] = [],
+    wind = 0
   ): TrajectoryResult {
     const impulse = this.engine.computeShotImpulse(
       strikerX,
@@ -84,7 +85,7 @@ export class TrajectoryPredictor {
         sideRails,
         false,
         events,
-        goalBlockers
+        goalBlockers, wind
       );
 
       for (let e = 0; e < events.length; e++) {

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { OnlineDuel } from './components/OnlineDuel';
 import { UIManager } from './components/UIManager';
 import { EditorDraft, GameController } from './controllers/GameController';
 import { LEVELS } from './levels/levels';
@@ -19,6 +20,8 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   repositionsUsed: 0,
   chargePower: 0.68,
   strikerAngleDeg: 0,
+  strikerEdgeOffset: 0,
+  placementFaceMode: 'goal',
   loftRatio: 0,
   outcomeReason: '',
   hasReplayAvailable: false,
@@ -97,7 +100,9 @@ export default function App() {
         aria-label="Paper Strike 3D tabletop stadium pitch"
       />
 
-      {controllerReady && (
+      {controllerReady && (new URLSearchParams(location.search).has('online') || new URLSearchParams(location.search).has('room') ? (
+        <OnlineDuel game={controllerRef.current!} snapshot={snapshot} />
+      ) : (
         <UIManager
           controller={controllerRef.current}
           snapshot={snapshot}
@@ -106,7 +111,7 @@ export default function App() {
           currentLevel={currentLevel}
           editorDraft={editorDraft}
         />
-      )}
+      ))}
     </main>
   );
 }

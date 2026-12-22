@@ -34,7 +34,7 @@ function testShot(lvl: any, strikerX: number, strikerZ: number, angleDeg: number
   };
   const events: any[] = [];
   for (let s = 0; s < Math.floor(6.5 / FIXED_DT); s++) {
-    const res = engine.stepFixed(ball, obstacles, FIXED_DT, lvl.sideRails, false, events, blockers);
+    const res = engine.stepFixed(ball, obstacles, FIXED_DT, lvl.sideRails, false, events, blockers, lvl.wind);
     if (res.scored) return true;
     if (res.outOfBounds) break;
     if (ball.vx * ball.vx + ball.vz * ball.vz < 0.01 && Math.abs(ball.vy) < 0.05 && ball.y <= BALL_RADIUS + 0.01) break;

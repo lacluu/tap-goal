@@ -1,28 +1,12 @@
 # Paper Strike 3D — QA & Verification Report
 
-## 1. Automated Physics Solvability Verification (15 / 15 Levels)
+## Stored shots
 
-Every level in `/src/levels/levels.ts` was verified programmatically against `CollisionManager.isPlacementValid()` and `TrajectoryPredictor.predict()` (which executes `PhysicsEngine.stepFixed()` at 120 Hz):
+All 73 built-in levels scored with their stored `verifiedShot` in the physics simulation. The verifier checked striker placement and contact, then advanced the ball at 120 Hz with the level’s colliders, side rails, goal blockers and per-level wind.
 
-| Level | Title | Category | Placement Valid | Outcome | Loft |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 01 | First Strike | Straight Shot | Pass | Goal | 0% |
-| 02 | Corner Pocket | Angled Shot | Pass | Goal | 38% |
-| 03 | Over the Wall | Free Kick | Pass | Goal | 0% |
-| 04 | Banana Curl | Left / Right Curve | Pass | Goal | 92% |
-| 05 | Keeper's Blind Spot | Goalkeeper | Pass | Goal | 0% |
-| 06 | Cushion Bank | Wall Rebound | Pass | Goal | 0% |
-| 07 | Needle Thread | Narrow Gap | Pass | Goal | 0% |
-| 08 | Angled Board | Deflection Bank | Pass | Goal | 18% |
-| 09 | Post & Curl | Curl + Post | Pass | Goal | 0% |
-| 10 | Twin Ricochet | Multi-Rebound | Pass | Goal | 0% |
-| 11 | Fortress Siege | Power & Spin | Pass | Goal | 92% |
-| 12 | Championship Final | Grand Finale | Pass | Goal | 0% |
-| 13 | Chip Over the Wall | Lofted Chip | Pass | Goal | 97% |
-| 14 | Lob the Keeper | Aerial Lob | Pass | Goal | 97% |
-| 15 | Crossbar Precision | Aerial Finale | Pass | Goal | 97% |
+The update corrected the shots for levels 3, 5, 6, 8, 10, 12, 19, 20, 21, 23, 24, 25, 47, 48, 51, 53, 58, 61, and 62. The final run of `npx tsx verify_levels.ts` printed no levels, so no shot required a fallback search.
 
-## 2. Core Mechanics Checklist
+## Previously checked mechanics
 
 - **Physical Card Contact & Whiff Detection**: Swept cardstock front-edge vs ball sphere check verified; placing too far (`1.85` units) or angled too wide (`72°`) triggers a realistic snap whiff (`outcome: 'whiff'`) without moving the ball.
 - **Two-Part Folded Paper Cards**: Separate **Front Chest** (crest, kit emblem, sponsor print) and **Back** (player name & bold squad number) cardstock panels joined at a top crease hinge with forward snap-lunge animation.
@@ -30,7 +14,13 @@ Every level in `/src/levels/levels.ts` was verified programmatically against `Co
 - **Distance-Driven 3D Loft & Crossbar Physics**: Placing flush next to the ball (`0.56–1.28`) produces up to `100%` lofted chip trajectory clearing `0.88`-tall cards cleanly; `98%` full-power close chips trigger `"Shot flew over the crossbar."` while calibrated power dips beneath `GOAL_HEIGHT = 1.24`.
 - **Anti-Tunneling**: Fixed 120 Hz timestep handles max-power (`24.5 u/s`) shots against narrow `0.28`-unit rebound boards, defenders, goalposts, and the 3D crossbar without pass-through.
 
-## 3. Build & Type Verification
+## Build and type checks
 
 - `npm run lint` (`tsc --noEmit`): Passed with zero errors.
-- `npm run build` (`vite build`): Production bundle compiled cleanly with zero errors.
+- `npm run build` (`vite build`): Passed with zero warnings.
+
+## Multiplayer and wind
+
+- The automated match tests cover secret lock order, keeper saves, paired sudden death, wall placement bounds, four fixed wall layouts, late and duplicate Cup shots, target tie-breaks and elimination through round seven. The wind regression compares opposite winds on chips and ground shots, and checks a Practice trajectory sample against the replay.
+- Two independent browser sessions played all eight wall-mode shots and reloaded between shots. The penalty test used the public room link and compared replay frames on both clients. The original Shot Duel still completed ten alternating turns.
+- Eight independent WebSocket clients completed a seven-round Cup on the real 30-second clock, including a three-way tie, a reconnect and spectator playback. A separate phone-sized browser session verified the Cup controls, reload, spectator selector and opening a wind map from the gallery.

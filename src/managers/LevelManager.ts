@@ -38,7 +38,7 @@ export class LevelManager {
       category: 'Custom Map',
       parRepositions: 1,
       ballStart: { ...custom.ballStart },
-      obstacles: custom.obstacles.map((o) => ({ ...o })),
+      obstacles: custom.obstacles.filter((o) => o.role !== 'board').map((o) => ({ ...o })),
       sideRails: custom.sideRails,
       goalBlocker: custom.goalBlocker,
       hint: 'Custom map designed on this device.',

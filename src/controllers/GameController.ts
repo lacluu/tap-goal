@@ -1,3 +1,5 @@
+import { createWindFan } from '../assets/windFan';
+import { simulateShotToRecording } from '../engine/simulateShotToRecording';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
@@ -27,7 +29,6 @@ import {
   CameraViewPreset,
   CardCollider,
   CustomLevelData,
-  FIXED_DT,
   GameMode,
   GoalBlockerPanel,
   GoalBlockerPreset,
@@ -43,7 +44,6 @@ import {
   PLACEMENT_REACH_MAX,
   PhysicsEvent,
   ReplayCameraAngle,
-  ReplayFrame,
   ReplayRecording,
   ReplaySpeed,
   SaveData,
@@ -62,7 +62,7 @@ import { ShotController } from './ShotController';
 const _dummy = new THREE.Object3D();
 const _colorTmp = new THREE.Color();
 
-export type EditorTool = 'ball' | 'defender' | 'keeper' | 'board' | 'select' | 'erase';
+export type EditorTool = 'ball' | 'defender' | 'keeper' | 'select' | 'erase';
 
 export interface EditorDraft {
   customId: string;
@@ -101,6 +101,8 @@ export class GameController {
   readonly shotController = new ShotController();
   readonly replayController = new ReplayController();
 
+  private fan = createWindFan();
+  private matchOverlay = new THREE.Group();
   private renderer!: THREE.WebGLRenderer;
   private scene!: THREE.Scene;
   private cameraController!: CameraController;
@@ -182,7 +184,7 @@ export class GameController {
     this.audioManager.setMuted(save.soundMuted);
   }
 
-  init(): boolean {
+  private initScene(previewSize?: { width: number; height: number }): boolean {
     this.isSoftwareGl = (() => {
       try {
         const probe = document.createElement('canvas');
@@ -208,12 +210,12 @@ export class GameController {
       return false;
     }
 
-    const width = this.container.clientWidth || window.innerWidth;
-    const height = this.container.clientHeight || window.innerHeight;
+    const width = previewSize?.width ?? (this.container.clientWidth || window.innerWidth);
+    const height = previewSize?.height ?? (this.container.clientHeight || window.innerHeight);
 
     this.renderer.setSize(width, height);
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
+      previewSize || this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
     );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -254,7 +256,7 @@ export class GameController {
 
     // 3-Point Warm/Cool Tabletop Lighting (matte & glare-free via adjustable lightingLevel)
     this.hemiLight = new THREE.HemisphereLight(0xf6f9ff, 0x8d887e, 0.82);
-    this.scene.add(this.hemiLight);
+    this.scene.add(this.hemiLight, this.fan.root, this.matchOverlay);
 
     this.keyLight = new THREE.DirectionalLight(0xfff4e2, 1.42);
     this.keyLight.position.set(11.5, 19.5, 12.5);
@@ -469,6 +471,41 @@ export class GameController {
       this.renderer.compile(this.scene, this.cameraController.camera);
     }
 
+    return true;
+  }
+
+  static createMapPreviewRenderer() {
+    const game = new GameController(document.createElement('div'), {});
+    if (!game.initScene({ width: 1080, height: 740 })) return null;
+    return {
+      render(custom: CustomLevelData) {
+        game.loadCustomLevel(custom, 'challenge');
+        const camera = game.cameraController.camera;
+        const extraDepth = Math.max(0, custom.ballStart.z - 3.2);
+        camera.position.set(1.1, 10.8 + extraDepth * 0.55, 9.5 + extraDepth * 0.75);
+        camera.lookAt(0, 0, -2.5 + extraDepth * 0.4);
+        camera.zoom = 1;
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld();
+        // Keep pieces placed near the touchlines or the camera inside the thumbnail.
+        for (const piece of [custom.ballStart, ...custom.obstacles]) {
+          const point = new THREE.Vector3(piece.x, MAT_TOP_Y, piece.z).project(camera);
+          camera.zoom = Math.min(camera.zoom, 0.88 / Math.max(Math.abs(point.x), Math.abs(point.y)));
+        }
+        camera.updateProjectionMatrix();
+        game.renderer.render(game.scene, camera);
+        return game.renderer.domElement.toDataURL('image/webp', 0.86);
+      },
+      dispose() {
+        game.renderer.forceContextLoss();
+        game.dispose();
+      },
+    };
+  }
+
+  init(): boolean {
+    if (!this.initScene()) return false;
+    const save = this.storageManager.load();
     this.bindEvents();
 
     // Load initial unlocked campaign level (or shared shot from ?shot=...)
@@ -717,9 +754,11 @@ export class GameController {
   }
 
   private applyLevelData(level: LevelData, mode?: GameMode) {
+    this.onlineReplayStart = null;
     const snap = this.stateManager.getSnapshot();
     const targetMode = mode ?? snap.mode;
     this.currentLevel = level;
+    this.fan.set(level.wind ?? 0);
     this.colliders = this.levelManager.buildCollidersForLevel(level);
     this.goalBlockers = this.levelManager.buildGoalBlockersForLevel(level);
 
@@ -746,6 +785,52 @@ export class GameController {
     });
     this.onLevelChange?.(level);
     this.refreshTrajectoryPreview();
+  }
+
+  loadMatchPitch(level: LevelData) {
+    this.applyLevelData(level, 'challenge');
+  }
+
+  moveDefensePreview(index: number, position: { x: number; z: number }) {
+    const piece = this.playerController.obstacleGroup.children[index];
+    if (piece) {
+      piece.position.x = position.x;
+      piece.position.z = position.z;
+    }
+  }
+
+  matchPoint(x: number, y: number) {
+    const point = this.cameraController.raycastPitch(x, y);
+    return point ? { x: point.x, z: point.z } : null;
+  }
+
+  setMatchOverlay(wall: boolean, target?: { x: number; y: number }) {
+    for (const child of [...this.matchOverlay.children]) {
+      this.matchOverlay.remove(child);
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        child.material.dispose();
+      }
+    }
+    if (wall) {
+      const area = new THREE.Mesh(
+        new THREE.PlaneGeometry(8, 3.2),
+        new THREE.MeshBasicMaterial({
+          color: 0x83dcff, transparent: true, opacity: 0.22, depthWrite: false,
+        }),
+      );
+      area.rotation.x = -Math.PI / 2;
+      area.position.set(0, MAT_TOP_Y + 0.008, -3.5);
+      this.matchOverlay.add(area);
+    }
+    if (target) {
+      const marker = new THREE.Mesh(
+        new THREE.RingGeometry(0.15, 0.23, 32),
+        new THREE.MeshBasicMaterial({ color: 0xffac27, side: THREE.DoubleSide }),
+      );
+      marker.position.set(target.x, target.y, TARGET_GOAL_Z + 0.02);
+      this.matchOverlay.add(marker);
+    }
   }
 
   loadLevel(levelId: number, mode?: GameMode) {
@@ -830,6 +915,7 @@ export class GameController {
   }
 
   tryPlaceStrikerAt(x: number, z: number): boolean {
+    if (this.onlineInputLocked) return false;
     const snap = this.stateManager.getSnapshot();
     if (snap.state !== 'PLACING' && snap.state !== 'AIMING') return false;
     if (!this.stateManager.canReposition()) return false;
@@ -972,7 +1058,11 @@ export class GameController {
     this.refreshTrajectoryPreview();
   }
 
+  onlineShot: ((shot: Pick<ShotSetupParams, 'strikerX' | 'strikerZ' | 'angleDeg' | 'power'>) => void) | null = null;
+  onlineInputLocked = false;
+
   beginChargeShot() {
+    if (this.onlineInputLocked) return;
     const snap = this.stateManager.getSnapshot();
     if (!snap.hasPlacedStriker) return;
     if (snap.state !== 'AIMING') return;
@@ -993,6 +1083,11 @@ export class GameController {
     }
 
     const power = snap.chargePower;
+    if (this.onlineShot) {
+      this.shotController.cancelCharge();
+      this.onlineShot({ strikerX: t.x, strikerZ: t.z, angleDeg: t.angle * 180 / Math.PI, power });
+      return;
+    }
     const shot = this.shotController.releaseShot(
       this.physicsEngine,
       t.x,
@@ -1228,7 +1323,24 @@ export class GameController {
     this.selectPlayerVersion(shot.playerId);
     this.selectBallVersion(shot.ballId);
 
-    const rec = this.simulateShotToRecording(this.currentLevel, shot);
+    const rec = simulateShotToRecording(this.currentLevel, shot);
+    this.playRecording(rec);
+  }
+
+  private onlineReplayStart: number | null = null;
+
+  playOnlineReplay(rec: ReplayRecording, elapsed: number) {
+    this.playRecording(rec);
+    this.onlineReplayStart = performance.now() - elapsed * 1000;
+    this.replayController.setCameraAngle('free');
+    this.replayController.setPaused(true);
+  }
+
+  cancelOnlineCharge() {
+    if (this.onlineShot && this.shotController.isCharging()) this.loadMatchPitch(this.currentLevel);
+  }
+
+  playRecording(rec: ReplayRecording) {
     this.replayController.loadExternalRecording(rec);
     this.trajectoryDotsMesh.count = 0;
     this.reboundRingsMesh.count = 0;
@@ -1249,174 +1361,6 @@ export class GameController {
     this.onSaveDataChange?.(nextSave);
     this.playSavedShot(decoded);
     return decoded;
-  }
-
-  private simulateShotToRecording(
-    level: LevelData,
-    setup: ShotSetupParams
-  ): ReplayRecording {
-    const engine = new PhysicsEngine();
-    const angleRad = (setup.angleDeg * Math.PI) / 180;
-    const impulse = engine.computeShotImpulse(
-      setup.strikerX,
-      setup.strikerZ,
-      angleRad,
-      level.ballStart.x,
-      level.ballStart.z,
-      setup.power
-    );
-
-    const simObstacles = this.levelManager.buildCollidersForLevel(level);
-    const blockers = this.levelManager.buildGoalBlockersForLevel(level);
-
-    const ball: BallBody = impulse.hit
-      ? {
-          x: level.ballStart.x,
-          y: BALL_RADIUS,
-          z: level.ballStart.z,
-          vx: impulse.vx,
-          vy: impulse.hopVy,
-          vz: impulse.vz,
-          spinY: impulse.spinY,
-        }
-      : {
-          x: level.ballStart.x,
-          y: BALL_RADIUS,
-          z: level.ballStart.z,
-          vx: 0,
-          vy: 0,
-          vz: 0,
-          spinY: 0,
-        };
-
-    const frames: ReplayFrame[] = [];
-    const allEvents: PhysicsEvent[] = [];
-    const stepEvents: PhysicsEvent[] = [];
-
-    let ballRx = 0;
-    let ballRy = 0;
-    let ballRz = 0;
-    let snapTilt = 0.26 + setup.power * 0.28;
-    let snapTiltVel = -4.6 - setup.power * 4.8;
-    let snapLunge = 0.22 + setup.power * 0.38;
-    let snapLungeVel = -1.8 - setup.power * 2.4;
-    let netShake = 0;
-    let scored = false;
-    let outOfBounds = false;
-    let outcomeLabel = impulse.hit
-      ? 'Shot stopped short of the goal.'
-      : impulse.reason;
-    let postGoalSteps = 0;
-    let settleSteps = 0;
-
-    const maxSteps = Math.floor(6.5 / FIXED_DT);
-    for (let s = 0; s < maxSteps; s++) {
-      const t = (s + 1) * FIXED_DT;
-
-      if (impulse.hit) {
-        stepEvents.length = 0;
-        const res = engine.stepFixed(
-          ball,
-          simObstacles,
-          FIXED_DT,
-          level.sideRails,
-          scored,
-          stepEvents,
-          blockers
-        );
-        if (stepEvents.length > 0) {
-          allEvents.push(...stepEvents);
-        }
-        if (res.scored && !scored) {
-          scored = true;
-          netShake = 1.0;
-          outcomeLabel = 'GOAL!';
-        }
-        if (res.outOfBounds && !scored) {
-          outOfBounds = true;
-          outcomeLabel = res.missReason ?? 'Ball went out of bounds.';
-        }
-      }
-
-      ballRx += (ball.vz * FIXED_DT) / BALL_RADIUS;
-      ballRz -= (ball.vx * FIXED_DT) / BALL_RADIUS;
-      ballRy += ball.spinY * FIXED_DT * 2.2;
-
-      snapTiltVel += (-120 * snapTilt - 11.5 * snapTiltVel) * FIXED_DT;
-      snapTilt += snapTiltVel * FIXED_DT;
-      snapLungeVel += (-95 * snapLunge - 14 * snapLungeVel) * FIXED_DT;
-      snapLunge += snapLungeVel * FIXED_DT;
-      netShake *= Math.exp(-5.5 * FIXED_DT);
-
-      if (s % 2 === 0) {
-        frames.push({
-          t,
-          ballX: ball.x,
-          ballY: ball.y,
-          ballZ: ball.z,
-          ballRx,
-          ballRy,
-          ballRz,
-          strikerX: setup.strikerX,
-          strikerZ: setup.strikerZ,
-          strikerAngle: angleRad,
-          strikerVisible: true,
-          strikerCompression: 0,
-          strikerTilt: snapTilt,
-          strikerLunge: Math.max(-0.08, snapLunge),
-          netShake,
-          obstacleTilts: simObstacles.map((c) => ({
-            tiltX: c.tiltX,
-            tiltZ: c.tiltZ,
-          })),
-        });
-      }
-
-      if (!impulse.hit && t >= 0.48) break;
-      if (scored) {
-        postGoalSteps++;
-        if (postGoalSteps >= Math.floor(1.35 / FIXED_DT)) break;
-      } else if (outOfBounds) {
-        break;
-      } else if (impulse.hit) {
-        const speedSq = ball.vx * ball.vx + ball.vz * ball.vz;
-        if (
-          speedSq < 0.015 &&
-          Math.abs(ball.vy) < 0.05 &&
-          ball.y <= BALL_RADIUS + 0.015
-        ) {
-          settleSteps++;
-          if (settleSteps >= Math.floor(0.35 / FIXED_DT)) break;
-        } else {
-          settleSteps = 0;
-        }
-      }
-    }
-
-    const reboundsCount = allEvents.filter(
-      (ev) =>
-        ev.type === 'card_hit' ||
-        ev.type === 'rail_hit' ||
-        ev.type === 'post_hit' ||
-        ev.type === 'blocker_hit'
-    ).length;
-
-    return {
-      id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      levelId: level.id,
-      levelTitle: level.title,
-      outcome: scored ? 'goal' : 'miss',
-      outcomeLabel,
-      duration: frames.length > 0 ? frames[frames.length - 1].t : 0.5,
-      frames,
-      events: allEvents,
-      strikerX: setup.strikerX,
-      strikerZ: setup.strikerZ,
-      strikerAngle: angleRad,
-      ballStart: { ...level.ballStart },
-      shotSetup: setup,
-      reboundsCount,
-    };
   }
 
   // --- Interactive Map Designer Methods ---
@@ -1535,7 +1479,7 @@ export class GameController {
       return;
     }
 
-    // Place Defender / Keeper / Board (prevent sitting directly on ball)
+    // Place Defender / Keeper (prevent sitting directly on ball)
     if (Math.hypot(x - this.editorDraft.ballStart.x, z - this.editorDraft.ballStart.z) < 0.75) {
       return;
     }
@@ -1553,17 +1497,6 @@ export class GameController {
             name: 'KEEPER',
             role: 'keeper',
             teamColor: 'slate',
-          }
-        : tool === 'board'
-        ? {
-            id,
-            x,
-            z,
-            angleDeg: 45,
-            number: 0,
-            name: 'BOARD',
-            role: 'board',
-            teamColor: 'amber',
           }
         : {
             id,
@@ -1600,6 +1533,7 @@ export class GameController {
       900
     );
     this.currentLevel = lvl;
+    this.fan.set(lvl.wind ?? 0);
     this.colliders = this.levelManager.buildCollidersForLevel(lvl);
     this.goalBlockers = this.levelManager.buildGoalBlockersForLevel(lvl);
     this.resetBallToStart();
@@ -1706,7 +1640,7 @@ export class GameController {
       this.colliders,
       this.currentLevel.sideRails,
       snap.mode === 'practice' ? 3.2 : 0.45,
-      this.goalBlockers
+      this.goalBlockers, this.currentLevel.wind
     );
 
     if (res.outcome === 'whiff') {
@@ -1793,7 +1727,7 @@ export class GameController {
     }
   }
 
-  private captureCurrentReplayFrame(dt: number, events?: any[]) {
+  private captureCurrentReplayFrame(dt: number, events?: PhysicsEvent[]) {
     const t = this.playerController.getStrikerTransform();
     const anim = this.playerController.getStrikerAnimState();
     const rot = this.ballController.getSphereRotation();
@@ -1857,10 +1791,15 @@ export class GameController {
     if (this.disposed) return;
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const elapsed = this.clock.getElapsedTime();
+    if (this.fan.root.visible) this.fan.update(elapsed, this.currentLevel.wind ?? 0);
     const snap: GameSnapshot = this.stateManager.getSnapshot();
 
     // --- REPLAY PLAYBACK BRANCH ---
     if (snap.state === 'REPLAY') {
+      if (this.onlineReplayStart !== null) {
+        const rec = this.replayController.getActiveRecording();
+        if (rec) this.replayController.seekProgress((performance.now() - this.onlineReplayStart) / (1000 * rec.duration));
+      }
       const sample = this.replayController.stepAndSample(dt);
       if (sample) {
         const f = sample.frame;
@@ -1952,7 +1891,7 @@ export class GameController {
         dt,
         this.currentLevel.sideRails,
         this.goalScoredThisAttempt,
-        this.goalBlockers
+        this.goalBlockers, this.currentLevel.wind
       );
 
       for (let i = 0; i < res.events.length; i++) {
@@ -2097,6 +2036,8 @@ export class GameController {
     }
     window.removeEventListener('resize', this.handleResize);
 
+    this.setMatchOverlay(false);
+    this.fan.dispose();
     this.cameraController?.dispose();
     this.playerController?.dispose();
     this.ballController?.dispose();

@@ -50,7 +50,7 @@ export class GameStateManager {
     chargePower: 0.65,
     strikerAngleDeg: 0,
     strikerEdgeOffset: 0,
-    placementFaceMode: 'ball',
+    placementFaceMode: 'goal',
     loftRatio: 0,
     outcomeReason: '',
     hasReplayAvailable: false,

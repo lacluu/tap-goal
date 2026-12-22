@@ -188,7 +188,8 @@ export class PhysicsEngine {
     dt: number,
     sideRails: boolean,
     goalAlreadyScored: boolean,
-    goalBlockers: GoalBlockerPanel[] = []
+    goalBlockers: GoalBlockerPanel[] = [],
+    wind = 0
   ): {
     isMoving: boolean;
     scored: boolean;
@@ -213,7 +214,7 @@ export class PhysicsEngine {
         sideRails,
         goalAlreadyScored || scored,
         events,
-        goalBlockers
+        goalBlockers, wind
       );
       if (res.scored) scored = true;
       if (res.outOfBounds) {
@@ -246,7 +247,8 @@ export class PhysicsEngine {
     sideRails: boolean,
     goalAlreadyScored: boolean,
     events: PhysicsEvent[],
-    goalBlockers: GoalBlockerPanel[] = []
+    goalBlockers: GoalBlockerPanel[] = [],
+    wind = 0
   ): { scored: boolean; outOfBounds: boolean; missReason?: string } {
     // Magnus curve lateral acceleration perpendicular to velocity: (-vz, vx)
     const speed = Math.hypot(ball.vx, ball.vz);
@@ -257,6 +259,8 @@ export class PhysicsEngine {
       ball.vx += ax * dt;
       ball.vz += az * dt;
     }
+
+    ball.vx += wind * Math.min(1, Math.max(0, (ball.y - BALL_RADIUS) / 0.8)) * dt;
 
     // Integrate 3D position
     ball.x += ball.vx * dt;

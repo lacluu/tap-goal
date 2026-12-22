@@ -5,7 +5,6 @@ import {
   Play,
   Save,
   Shield,
-  Sliders,
   Trash2,
   UserPlus,
   X,
@@ -32,7 +31,6 @@ const TOOLS: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
   { id: 'ball', label: 'Place Ball', icon: <Circle className="h-3.5 w-3.5" /> },
   { id: 'defender', label: '+ Defender', icon: <UserPlus className="h-3.5 w-3.5" /> },
   { id: 'keeper', label: '+ Keeper', icon: <Shield className="h-3.5 w-3.5" /> },
-  { id: 'board', label: '+ Board', icon: <Sliders className="h-3.5 w-3.5" /> },
   { id: 'select', label: 'Select', icon: <Check className="h-3.5 w-3.5" /> },
   { id: 'erase', label: 'Erase', icon: <Trash2 className="h-3.5 w-3.5" /> },
 ];
