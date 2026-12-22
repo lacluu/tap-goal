@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   GoalRig,
+  GoalTargetRig,
   PaperStadiumRig,
   createGoalBlockerGroup,
   createGoalModel,
+  createGoalTargetMesh,
   createPaperStadium,
   createSideRailsGroup,
 } from '../assets/models';
@@ -13,7 +15,18 @@ import {
   createContactShadowTexture,
   createPitchMatTexture,
 } from '../assets/textures';
-import { getBallVersion, getPitchTheme, getPlayerVersion } from '../catalog/items';
+import {
+  CUP_BRACKET_ROUNDS,
+  FULL_MATCH_HALF_SECONDS,
+  FULL_MATCH_MAX_PAUSES,
+  FULL_MATCH_TURN_SECONDS,
+  buildFullMatchSquad,
+  getBallVersion,
+  getPitchTheme,
+  getPlayerVersion,
+  getStadiumLightingPreset,
+} from '../catalog/items';
+import { generateDailyChallenge, getTodayDateKey } from '../levels/dailyGenerator';
 import { CollisionManager } from '../engine/CollisionManager';
 import { PhysicsEngine } from '../engine/PhysicsEngine';
 import { TrajectoryPredictor } from '../engine/TrajectoryPredictor';
@@ -28,9 +41,15 @@ import {
   CardCollider,
   CustomLevelData,
   FIXED_DT,
+  FullMatchFormationId,
+  FullMatchOpponent,
+  FullMatchPlayerSlot,
+  FullMatchState,
+  FullMatchTacticalMode,
   GameMode,
   GoalBlockerPanel,
   GoalBlockerPreset,
+  GoalTargetDef,
   LevelData,
   MAT_LENGTH,
   MAT_TOP_Y,
@@ -42,14 +61,21 @@ import {
   PLACEMENT_MIN_DIST,
   PLACEMENT_REACH_MAX,
   PhysicsEvent,
+  PlayerVersionDef,
   ReplayCameraAngle,
   ReplayFrame,
   ReplayRecording,
   ReplaySpeed,
+  ResolvedWeatherId,
   SaveData,
   SavedShot,
+  ShootoutOpponent,
   ShotSetupParams,
+  ShotTechnique,
+  StadiumLightingId,
   TARGET_GOAL_Z,
+  WeatherModeId,
+  WindState,
   computeLoftRatioFromDistance,
 } from '../types/game';
 import { buildShotShareUrl, decodeShotShareCode } from '../utils/shotShare';
@@ -58,11 +84,19 @@ import { CameraController } from './CameraController';
 import { PaperPlayerController } from './PaperPlayerController';
 import { ReplayController } from './ReplayController';
 import { ShotController } from './ShotController';
+import { WeatherEffectController } from './WeatherEffectController';
 
 const _dummy = new THREE.Object3D();
 const _colorTmp = new THREE.Color();
 
-export type EditorTool = 'ball' | 'defender' | 'keeper' | 'board' | 'select' | 'erase';
+export type EditorTool =
+  | 'ball'
+  | 'defender'
+  | 'keeper'
+  | 'teammate'
+  | 'board'
+  | 'select'
+  | 'erase';
 
 export interface EditorDraft {
   customId: string;
@@ -71,6 +105,7 @@ export interface EditorDraft {
   obstacles: ObstacleCardDef[];
   sideRails: boolean;
   goalBlocker: GoalBlockerPreset;
+  enableGoalTargets?: boolean;
   tool: EditorTool;
   selectedObstacleId: string | null;
 }
@@ -107,9 +142,12 @@ export class GameController {
   private playerController!: PaperPlayerController;
   private ballController!: BallController;
   private goalRig!: GoalRig;
+  private southGoalRig!: GoalRig;
   private stadiumRig!: PaperStadiumRig;
   private sideRailsGroup!: THREE.Group;
   private goalBlockerRoot = new THREE.Group();
+  private goalTargetsRoot = new THREE.Group();
+  private goalTargetRigs: GoalTargetRig[] = [];
   private hemiLight!: THREE.HemisphereLight;
   private keyLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
@@ -120,6 +158,9 @@ export class GameController {
   private reachZoneRing!: THREE.Mesh;
   private trajectoryDotsMesh!: THREE.InstancedMesh;
   private reboundRingsMesh!: THREE.InstancedMesh;
+  private ballTrailMesh!: THREE.InstancedMesh;
+  private ballTrailPoints: Array<{ x: number; y: number; z: number; tint: number }> = [];
+  private trailSampleAccum = 0;
   private confettiMesh!: THREE.InstancedMesh;
   private confetti: ConfettiPiece[] = [];
 
@@ -145,8 +186,15 @@ export class GameController {
   private crowdExcite = 0;
   private goalScoredThisAttempt = false;
   private settleAfterMissTimer = 0;
+  private simElapsedTimer = 0;
   private whiffMissReason: string | null = null;
   private whiffTimer = 0;
+  private motionElapsed = 0;
+  private shotMotionStart = 0;
+  private shotTargetsHit = 0;
+  private shotWallPasses = 0;
+  private dailyDateKey = '';
+  private cupKeeperPose = { x: 0, z: -7.65, angleDeg: 0 };
 
   // Map Designer state
   private editorDraft: EditorDraft | null = null;
@@ -155,9 +203,36 @@ export class GameController {
   private onEditorDraftChange?: (draft: EditorDraft | null) => void;
   private onLevelChange?: (level: LevelData) => void;
 
-  // Pointer disambiguation state
   private pointerDownPos: { x: number; y: number } | null = null;
   private pointerChargingOnCard = false;
+  private pointerSlingDrag = false;
+  private slingPullDist = 0;
+  private pointerDraggingKeeper = false;
+  private shootoutAdvanceTimeout: number | null = null;
+  private fullMatchAdvanceTimeout: number | null = null;
+  private cpuTurnTimeout: number | null = null;
+  private bonusBannerTimeout: number | null = null;
+  private activeCamPreset: CameraViewPreset = 'default';
+  private lastGoalSide: 'north' | 'south' = 'north';
+
+  // Dynamic Weather, Wind Gusts & Stadium Lighting state
+  private weatherController!: WeatherEffectController;
+  private weatherMode: WeatherModeId = 'dynamic';
+  private activeWeather: ResolvedWeatherId = 'breezy';
+  private lightingPresetId: StadiumLightingId = 'daylight';
+  private currentLightingLevel = 0.78;
+  private currentWind: WindState = {
+    x: 2.2,
+    z: -0.4,
+    gustStrength: 0.55,
+    gustPhase: 0.7,
+    speedKmh: 16,
+    angleDeg: 100,
+  };
+  private targetWind: WindState = { ...this.currentWind };
+  private rolledWeatherStageKey: string | null = null;
+  private currentLightningFlash = 0;
+  private windHudSyncTimer = 0;
 
   // Disposable texture/env references
   private disposables: Array<{ dispose: () => void }> = [];
@@ -275,8 +350,6 @@ export class GameController {
     this.rimLight.position.set(-12, 10, -14);
     this.scene.add(this.rimLight);
 
-    this.applyLightingValues(save.lightingLevel);
-
     // Tabletop floor & printed pitch mat
     const carpetTex = createCarpetTexture(this.maxAnisotropy);
     const floorGeo = new THREE.PlaneGeometry(88, 88);
@@ -321,6 +394,15 @@ export class GameController {
     this.stadiumRig = createPaperStadium(this.maxAnisotropy);
     this.scene.add(this.stadiumRig.group);
 
+    // Weather & Wind Particle System + Stadium Atmosphere Initialization
+    this.weatherController = new WeatherEffectController(this.scene);
+    this.weatherMode = save.selectedWeatherId;
+    this.lightingPresetId = save.selectedLightingPresetId;
+    this.currentLightingLevel = save.lightingLevel;
+    this.stateManager.setLightingPresetId(this.lightingPresetId);
+    this.rollWeatherAndWind(false, true, true);
+    this.applyLightingValues(this.currentLightingLevel);
+
     // Side rebound rails (visible on ricochet levels)
     this.sideRailsGroup = createSideRailsGroup();
     this.sideRailsGroup.position.y = MAT_TOP_Y;
@@ -335,10 +417,12 @@ export class GameController {
 
     this.goalBlockerRoot.position.set(0, MAT_TOP_Y, TARGET_GOAL_Z + 0.02);
     this.scene.add(this.goalBlockerRoot);
+    this.scene.add(this.goalTargetsRoot);
 
-    // Decorative far end goal (+Z) for tabletop stadium symmetry
+    // Full-match & decorative far end goal (+Z) for tabletop stadium symmetry
     const homeGoal = createGoalModel(this.maxAnisotropy);
     homeGoal.group.position.set(0, MAT_TOP_Y, PITCH_LENGTH / 2);
+    this.southGoalRig = homeGoal;
     this.scene.add(homeGoal.group);
 
     // Controllers initialized with persisted Player & Ball editions
@@ -407,7 +491,7 @@ export class GameController {
       opacity: 0.9,
       depthWrite: false,
     });
-    this.trajectoryDotsMesh = new THREE.InstancedMesh(dotGeo, dotMat, 80);
+    this.trajectoryDotsMesh = new THREE.InstancedMesh(dotGeo, dotMat, 120);
     this.trajectoryDotsMesh.frustumCulled = false;
     this.trajectoryDotsMesh.count = 0;
     this.scene.add(this.trajectoryDotsMesh);
@@ -427,6 +511,20 @@ export class GameController {
     this.reboundRingsMesh.count = 0;
     this.scene.add(this.reboundRingsMesh);
     this.disposables.push(rebGeo, rebMat);
+
+    // Live & Replay 3D Ball Trail Ribbon
+    const trailGeo = new THREE.SphereGeometry(0.088, 10, 8);
+    const trailMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.ballTrailMesh = new THREE.InstancedMesh(trailGeo, trailMat, 28);
+    this.ballTrailMesh.frustumCulled = false;
+    this.ballTrailMesh.count = 0;
+    this.scene.add(this.ballTrailMesh);
+    this.disposables.push(trailGeo, trailMat);
 
     // Goal Confetti
     const confGeo = new THREE.PlaneGeometry(0.18, 0.11);
@@ -492,9 +590,22 @@ export class GameController {
     dom.addEventListener('pointermove', this.handlePointerMove);
     dom.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('pointercancel', this.handlePointerUp);
+    dom.addEventListener('pointerleave', this.handlePointerLeave);
+    dom.addEventListener('contextmenu', this.handleContextMenu);
     dom.addEventListener('webglcontextlost', this.handleContextLost);
     window.addEventListener('resize', this.handleResize);
   }
+
+  private handleContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+  };
+
+  private handlePointerLeave = () => {
+    if (this.pointerChargingOnCard || this.pointerDraggingKeeper) return;
+    this.playerController.hidePlacementPreview();
+    this.syncPlacedStrikerLoft();
+    this.refreshTrajectoryPreview();
+  };
 
   private handleContextLost = (e: Event) => {
     e.preventDefault();
@@ -513,13 +624,64 @@ export class GameController {
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
 
     const snap = this.stateManager.getSnapshot();
+    const isKeeperSetupPhase =
+      (snap.mode === 'shootout' && snap.shootout?.phase === 'KEEPER_SETUP') ||
+      (snap.mode === 'cup' && snap.cup?.phase === 'KEEPER_SETUP');
+    if (isKeeperSetupPhase) {
+      const hit = this.cameraController.raycastPitch(e.clientX, e.clientY);
+      if (hit && hit.z <= -4.4 && hit.z >= -8.35 && Math.abs(hit.x) <= 2.3) {
+        this.pointerDraggingKeeper = true;
+        this.cameraController.setEnabled(false);
+        if (snap.mode === 'cup') {
+          this.setCupKeeperPose(hit.x, hit.z, this.cupKeeperPose.angleDeg);
+        } else if (snap.shootout) {
+          this.setShootoutKeeperPose(
+            hit.x,
+            hit.z,
+            snap.shootout.keeperAngleDeg
+          );
+        }
+      }
+      return;
+    }
+
     if (snap.state !== 'AIMING') return;
+    if (
+      snap.mode === 'shootout' &&
+      (snap.shootout?.phase !== 'STRIKER_AIM' ||
+        (snap.shootout?.opponent === 'cpu' && snap.shootout?.turn === 'p2'))
+    ) {
+      return;
+    }
+    if (
+      snap.mode === 'cup' &&
+      (snap.cup?.phase !== 'STRIKER_AIM' || snap.cup?.turn !== 'p1')
+    ) {
+      return;
+    }
+    if (
+      snap.mode === 'full_match' &&
+      (!snap.fullMatch ||
+        snap.fullMatch.phase !== 'AIMING' ||
+        (snap.fullMatch.opponent === 'cpu' && snap.fullMatch.turn === 'p2'))
+    ) {
+      return;
+    }
 
     const hits = this.cameraController.raycastTargets(e.clientX, e.clientY, [
       this.playerController.strikerHitProxy,
     ]);
-    if (hits.length > 0 && this.playerController.getStrikerTransform().visible) {
+    const t = this.playerController.getStrikerTransform();
+    const pitchHit = this.cameraController.raycastPitch(e.clientX, e.clientY);
+    const nearStriker =
+      t.visible &&
+      pitchHit &&
+      Math.hypot(pitchHit.x - t.x, pitchHit.z - t.z) <= 0.72;
+
+    if ((hits.length > 0 || nearStriker) && t.visible) {
       this.pointerChargingOnCard = true;
+      this.pointerSlingDrag = false;
+      this.slingPullDist = 0;
       this.cameraController.setEnabled(false);
       this.beginChargeShot();
     }
@@ -589,28 +751,112 @@ export class GameController {
     if (!t.visible) {
       this.stateManager.setLoftRatio(0);
       this.stateManager.setStrikerEdgeOffset(0);
+      this.playerController.updateContactGuide(0, false);
       return;
     }
     const dist = Math.hypot(t.x - this.ballBody.x, t.z - this.ballBody.z);
+    const localRight = this.computeBallLocalRight(t.x, t.z, t.angle);
     this.stateManager.setLoftRatio(computeLoftRatioFromDistance(dist));
-    this.stateManager.setStrikerEdgeOffset(
-      this.computeBallLocalRight(t.x, t.z, t.angle)
+    this.stateManager.setStrikerEdgeOffset(localRight);
+    const snap = this.stateManager.getSnapshot();
+    this.playerController.updateContactGuide(
+      localRight,
+      snap.state === 'AIMING' || snap.state === 'CHARGING'
     );
   }
 
   private handlePointerMove = (e: PointerEvent) => {
-    if (this.pointerChargingOnCard) return;
-
     const snap = this.stateManager.getSnapshot();
+
+    if (this.pointerDraggingKeeper) {
+      const hit = this.cameraController.raycastPitch(e.clientX, e.clientY);
+      if (hit) {
+        if (snap.mode === 'cup') {
+          this.setCupKeeperPose(hit.x, hit.z, this.cupKeeperPose.angleDeg);
+        } else if (snap.shootout) {
+          this.setShootoutKeeperPose(
+            hit.x,
+            hit.z,
+            snap.shootout.keeperAngleDeg
+          );
+        }
+      }
+      this.renderer.domElement.style.cursor = 'grabbing';
+      return;
+    }
+
+    if (this.pointerChargingOnCard) {
+      const hit = this.cameraController.raycastPitch(e.clientX, e.clientY);
+      const t = this.playerController.getStrikerTransform();
+      if (hit && t.visible) {
+        const pullX = t.x - hit.x;
+        const pullZ = t.z - hit.z;
+        const pullDist = Math.hypot(pullX, pullZ);
+        this.slingPullDist = pullDist;
+
+        if (pullDist >= 0.16) {
+          this.pointerSlingDrag = true;
+          this.stateManager.setSlingDragging(true);
+
+          const rawDeg = Math.round(
+            (Math.atan2(-pullX, -pullZ) * 180) / Math.PI
+          );
+          const baseDeg =
+            snap.mode === 'full_match' && snap.fullMatch?.turn === 'p2'
+              ? 180
+              : 0;
+          const relDeg = (((rawDeg - baseDeg + 540) % 360) - 180);
+          const clampedRel = Math.max(-85, Math.min(85, relDeg));
+          const clampedDeg = baseDeg === 180 ? 180 + clampedRel : clampedRel;
+          const rad = (clampedDeg * Math.PI) / 180;
+          const power = THREE.MathUtils.clamp(
+            ((pullDist - 0.16) / 1.42) * 0.86 + 0.14,
+            0.12,
+            1.0
+          );
+
+          this.playerController.setStrikerAngle(rad);
+          this.stateManager.setAngleDeg(clampedDeg);
+          this.stateManager.updateChargePower(power);
+          this.playerController.setChargingCompression(power);
+          this.playerController.setSlingVisual(true, pullDist, power);
+          const localRight = this.computeBallLocalRight(t.x, t.z, rad);
+          this.stateManager.setStrikerEdgeOffset(localRight);
+          this.playerController.updateContactGuide(localRight, true);
+          this.refreshTrajectoryPreview();
+          this.renderer.domElement.style.cursor = 'grabbing';
+        }
+      }
+      return;
+    }
+
     if (snap.state === 'EDITOR') {
       this.playerController.hidePlacementPreview();
       this.renderer.domElement.style.cursor = 'crosshair';
       return;
     }
 
+    if (
+      (snap.mode === 'shootout' && snap.shootout?.phase === 'KEEPER_SETUP') ||
+      (snap.mode === 'cup' && snap.cup?.phase === 'KEEPER_SETUP')
+    ) {
+      this.playerController.hidePlacementPreview();
+      this.renderer.domElement.style.cursor = 'pointer';
+      return;
+    }
+
     if (snap.state !== 'PLACING' && snap.state !== 'AIMING') {
       this.playerController.hidePlacementPreview();
-      this.renderer.domElement.style.cursor = 'grab';
+      this.renderer.domElement.style.cursor = 'default';
+      return;
+    }
+
+    if ((e.buttons & 2) !== 0 || this.pointerDownPos !== null) {
+      this.playerController.hidePlacementPreview();
+      this.syncPlacedStrikerLoft();
+      this.refreshTrajectoryPreview();
+      this.renderer.domElement.style.cursor =
+        (e.buttons & 2) !== 0 ? 'grabbing' : 'default';
       return;
     }
 
@@ -622,7 +868,7 @@ export class GameController {
         this.playerController.hidePlacementPreview();
         this.syncPlacedStrikerLoft();
         this.refreshTrajectoryPreview();
-        this.renderer.domElement.style.cursor = 'pointer';
+        this.renderer.domElement.style.cursor = 'grab';
         return;
       }
     }
@@ -638,14 +884,19 @@ export class GameController {
             cand.angleRad,
             cand.valid
           );
-          this.stateManager.setLoftRatio(cand.loftRatio);
-          if (cand.valid && snap.mode === 'practice') {
-            this.refreshTrajectoryPreview({
-              x: cand.x,
-              z: cand.z,
-              angle: cand.angleRad,
-            });
+          if (!snap.hasPlacedStriker) {
+            this.stateManager.setLoftRatio(cand.loftRatio);
+            if (cand.valid && snap.mode === 'practice') {
+              this.refreshTrajectoryPreview({
+                x: cand.x,
+                z: cand.z,
+                angle: cand.angleRad,
+              });
+            } else {
+              this.refreshTrajectoryPreview();
+            }
           } else {
+            this.syncPlacedStrikerLoft();
             this.refreshTrajectoryPreview();
           }
           this.renderer.domElement.style.cursor = cand.valid
@@ -659,15 +910,37 @@ export class GameController {
     this.playerController.hidePlacementPreview();
     this.syncPlacedStrikerLoft();
     this.refreshTrajectoryPreview();
-    this.renderer.domElement.style.cursor = 'grab';
+    this.renderer.domElement.style.cursor = 'default';
   };
 
   private handlePointerUp = (e: PointerEvent) => {
-    if (this.pointerChargingOnCard) {
-      this.pointerChargingOnCard = false;
+    if (this.pointerDraggingKeeper) {
+      this.pointerDraggingKeeper = false;
       this.cameraController.setEnabled(true);
-      this.releaseChargeShot();
       this.pointerDownPos = null;
+      return;
+    }
+
+    if (this.pointerChargingOnCard) {
+      const wasDrag = this.pointerSlingDrag;
+      const pullDist = this.slingPullDist;
+      this.pointerChargingOnCard = false;
+      this.pointerSlingDrag = false;
+      this.slingPullDist = 0;
+      this.playerController.setSlingVisual(false, 0, 0);
+      this.cameraController.setEnabled(true);
+      this.pointerDownPos = null;
+
+      if (wasDrag && pullDist < 0.11) {
+        this.shotController.cancelCharge();
+        this.stateManager.cancelCharging();
+        this.playerController.setChargingCompression(0);
+        this.syncPlacedStrikerLoft();
+        this.refreshTrajectoryPreview();
+        return;
+      }
+
+      this.releaseChargeShot();
       return;
     }
 
@@ -684,6 +957,26 @@ export class GameController {
         const hit = this.cameraController.raycastPitch(e.clientX, e.clientY);
         if (hit) {
           this.handleEditorPitchClick(hit.x, hit.z);
+        }
+        return;
+      }
+
+      if (
+        (snap.mode === 'shootout' && snap.shootout?.phase === 'KEEPER_SETUP') ||
+        (snap.mode === 'cup' && snap.cup?.phase === 'KEEPER_SETUP')
+      ) {
+        const hit = this.cameraController.raycastPitch(e.clientX, e.clientY);
+        if (hit && hit.z <= -4.4 && hit.z >= -8.35 && Math.abs(hit.x) <= 2.3) {
+          if (snap.mode === 'cup') {
+            this.setCupKeeperPose(hit.x, hit.z, this.cupKeeperPose.angleDeg);
+          } else if (snap.shootout) {
+            this.setShootoutKeeperPose(
+              hit.x,
+              hit.z,
+              snap.shootout.keeperAngleDeg
+            );
+          }
+          this.audioManager.playPlaceCard();
         }
         return;
       }
@@ -716,9 +1009,719 @@ export class GameController {
     this.goalBlockerRoot.add(built);
   }
 
-  private applyLevelData(level: LevelData, mode?: GameMode) {
+  private rebuildGoalTargetVisuals() {
+    while (this.goalTargetsRoot.children.length > 0) {
+      const child = this.goalTargetsRoot.children[0];
+      this.goalTargetsRoot.remove(child);
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m) => m.dispose());
+        }
+      });
+    }
+    this.goalTargetRigs = [];
+    const targets = this.currentLevel?.goalTargets ?? [];
+    for (let i = 0; i < targets.length; i++) {
+      const rig = createGoalTargetMesh(targets[i]);
+      this.goalTargetsRoot.add(rig.group);
+      this.goalTargetRigs.push(rig);
+    }
+  }
+
+  private showBonusToast(text: string) {
+    this.stateManager.setShotBonusBanner(text);
+    if (this.bonusBannerTimeout !== null) {
+      window.clearTimeout(this.bonusBannerTimeout);
+    }
+    this.bonusBannerTimeout = window.setTimeout(() => {
+      if (!this.disposed) {
+        this.stateManager.setShotBonusBanner('');
+      }
+    }, 1850);
+  }
+
+  private getActiveKeeperDiveSpeed(snap: GameSnapshot): number {
+    if (snap.mode === 'full_match') {
+      return 1.25;
+    }
+    if (snap.mode === 'cup' && snap.cup) {
+      return snap.cup.turn === 'p1' ? 1.05 + snap.cup.roundIndex * 0.35 : 0;
+    }
+    if (
+      snap.mode === 'shootout' &&
+      snap.shootout?.opponent === 'cpu' &&
+      snap.shootout.turn === 'p1'
+    ) {
+      return 1.2;
+    }
+    return 0;
+  }
+
+  private clearPendingShootoutTimers() {
+    if (this.shootoutAdvanceTimeout !== null) {
+      window.clearTimeout(this.shootoutAdvanceTimeout);
+      this.shootoutAdvanceTimeout = null;
+    }
+    if (this.fullMatchAdvanceTimeout !== null) {
+      window.clearTimeout(this.fullMatchAdvanceTimeout);
+      this.fullMatchAdvanceTimeout = null;
+    }
+    if (this.cpuTurnTimeout !== null) {
+      window.clearTimeout(this.cpuTurnTimeout);
+      this.cpuTurnTimeout = null;
+    }
+  }
+
+  private clearBallTrail() {
+    this.ballTrailPoints.length = 0;
+    this.trailSampleAccum = 0;
+    if (this.ballTrailMesh) {
+      this.ballTrailMesh.count = 0;
+    }
+  }
+
+  private pushBallTrailSample(x: number, y: number, z: number, tint: number) {
+    this.ballTrailPoints.push({ x, y, z, tint });
+    if (this.ballTrailPoints.length > 28) {
+      this.ballTrailPoints.shift();
+    }
+    const n = this.ballTrailPoints.length;
+    for (let i = 0; i < n; i++) {
+      const pt = this.ballTrailPoints[i];
+      const frac = (i + 1) / n;
+      _dummy.position.set(pt.x, MAT_TOP_Y + pt.y, pt.z);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.setScalar(0.32 + frac * 0.78);
+      _dummy.updateMatrix();
+      this.ballTrailMesh.setMatrixAt(i, _dummy.matrix);
+      _colorTmp.setHex(pt.tint);
+      this.ballTrailMesh.setColorAt(i, _colorTmp);
+    }
+    this.ballTrailMesh.count = n;
+    this.ballTrailMesh.instanceMatrix.needsUpdate = true;
+    if (this.ballTrailMesh.instanceColor) {
+      this.ballTrailMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private buildShootoutLevel(
+    keeperX: number,
+    keeperZ: number,
+    keeperAngleDeg: number,
+    round: number
+  ): LevelData {
+    // Vary kick spot subtly after round 2 for shootout variety
+    const spots = [
+      { x: 0, z: 2.2 },
+      { x: 0, z: 2.2 },
+      { x: -0.95, z: 2.35 },
+      { x: 0.95, z: 2.35 },
+      { x: 0, z: 2.6 },
+    ];
+    const ballSpot = spots[(round - 1) % spots.length];
+    return {
+      id: 990,
+      title: 'Penalty Shootout',
+      subtitle: 'Beat the keeper to win the shootout.',
+      category: 'Shootout',
+      parRepositions: 0,
+      ballStart: { ...ballSpot },
+      obstacles: [
+        {
+          id: 'so_gk',
+          x: keeperX,
+          z: keeperZ,
+          angleDeg: keeperAngleDeg,
+          number: 1,
+          name: 'KEEPER',
+          role: 'keeper',
+          teamColor: 'slate',
+        },
+      ],
+      sideRails: false,
+      goalBlocker: 'none',
+      hint: 'Place behind the ball and pull back directly on the striker card to aim and shoot!',
+      verifiedShot: { strikerX: ballSpot.x, strikerZ: ballSpot.z + 1.1, angleDeg: 0, power: 0.7 },
+    };
+  }
+
+  startShootout(opponent: ShootoutOpponent) {
+    this.clearPendingShootoutTimers();
+    this.testingCustomDraft = null;
+    this.activeCustomLevelData = null;
+
+    const initKeeperX =
+      opponent === 'cpu' ? Number(((Math.random() - 0.5) * 1.4).toFixed(2)) : 0;
+    const initKeeperZ = -7.65;
+    const initKeeperAngle = 0;
+
+    const lvl = this.buildShootoutLevel(
+      initKeeperX,
+      initKeeperZ,
+      initKeeperAngle,
+      1
+    );
+    this.currentLevel = lvl;
+    this.colliders = this.levelManager.buildCollidersForLevel(lvl);
+    this.goalBlockers = [];
+
+    this.replayController.stopPlayback();
+    this.replayController.cancelCapture();
+    this.resetBallToStart();
+    this.playerController.loadObstacles(lvl.obstacles);
+    this.playerController.hideStriker();
+    this.playerController.setStrikerRingColor(0x3b82f6);
+    this.sideRailsGroup.visible = false;
+    this.rebuildGoalBlockerVisuals();
+    this.shotController.cancelCharge();
+    this.goalScoredThisAttempt = false;
+    this.settleAfterMissTimer = 0;
+    this.simElapsedTimer = 0;
+    this.crowdExcite = 0;
+    this.whiffMissReason = null;
+    this.whiffTimer = 0;
+    this.confettiMesh.visible = false;
+
+    this.stateManager.startShootoutMatch(
+      opponent,
+      initKeeperX,
+      initKeeperZ,
+      initKeeperAngle
+    );
+    this.onLevelChange?.(lvl);
+    this.audioManager.playWhistle();
+    this.rolledWeatherStageKey = 'shootout';
+    if (this.weatherMode === 'dynamic') {
+      this.rollWeatherAndWind(false, true);
+    }
+    this.refreshTrajectoryPreview();
+  }
+
+  setShootoutKeeperPose(x: number, z: number, angleDeg: number) {
     const snap = this.stateManager.getSnapshot();
-    const targetMode = mode ?? snap.mode;
+    if (snap.mode !== 'shootout' || snap.shootout?.phase !== 'KEEPER_SETUP') {
+      return;
+    }
+    const cx = Number(THREE.MathUtils.clamp(x, -1.38, 1.38).toFixed(2));
+    const cz = Number(THREE.MathUtils.clamp(z, -7.95, -5.5).toFixed(2));
+    const ca = Math.round(THREE.MathUtils.clamp(angleDeg, -32, 32));
+
+    const gk = this.colliders[0];
+    if (gk) {
+      gk.x = cx;
+      gk.z = cz;
+      gk.angle = (ca * Math.PI) / 180;
+    }
+    this.playerController.updateObstacleTransform(0, cx, cz, ca);
+    this.stateManager.updateShootoutKeeper(cx, cz, ca);
+  }
+
+  confirmShootoutKeeperSetup() {
+    const snap = this.stateManager.getSnapshot();
+    if (snap.mode !== 'shootout' || !snap.shootout) return;
+    if (snap.shootout.phase !== 'KEEPER_SETUP') return;
+
+    this.stateManager.confirmShootoutKeeperSetup();
+    this.audioManager.playWhistle();
+
+    const updated = this.stateManager.getSnapshot();
+    if (
+      updated.shootout?.opponent === 'cpu' &&
+      updated.shootout.turn === 'p2'
+    ) {
+      this.scheduleCpuShootoutKick();
+    }
+  }
+
+  private scheduleCpuShootoutKick() {
+    this.clearPendingShootoutTimers();
+    const snap = this.stateManager.getSnapshot();
+    const so = snap.shootout;
+    if (!so || so.phase !== 'STRIKER_AIM') return;
+
+    const keeperX = so.keeperX;
+    // CPU picks the opposite corner from the user's keeper with subtle organic variance
+    const preferRight = keeperX < 0;
+    const targetGoalX =
+      (preferRight ? 1 : -1) * (0.95 + Math.random() * 0.42) +
+      (Math.random() - 0.5) * 0.35;
+    const bx = this.currentLevel.ballStart.x;
+    const bz = this.currentLevel.ballStart.z;
+    const toGoalAngleRad = Math.atan2(
+      -(targetGoalX - bx),
+      -(TARGET_GOAL_Z - bz)
+    );
+    const shotDist = Math.random() < 0.32 ? 0.72 : 1.18 + Math.random() * 0.16;
+    const aimOffsetDeg = (Math.random() - 0.5) * 14;
+    const finalAngleRad = toGoalAngleRad + (aimOffsetDeg * Math.PI) / 180;
+
+    const sx = bx + Math.sin(finalAngleRad) * shotDist;
+    const sz = bz + Math.cos(finalAngleRad) * shotDist;
+    const power = Number((0.64 + Math.random() * 0.22).toFixed(2));
+
+    this.playerController.setStrikerRingColor(0xf59e0b);
+    this.playerController.placeStriker(sx, sz, finalAngleRad);
+    this.stateManager.setAngleDeg(Math.round((finalAngleRad * 180) / Math.PI));
+    this.stateManager.setLoftRatio(computeLoftRatioFromDistance(shotDist));
+    this.stateManager.onStrikerPlaced();
+    this.audioManager.playPlaceCard();
+    this.refreshTrajectoryPreview();
+
+    this.cpuTurnTimeout = window.setTimeout(() => {
+      if (this.disposed) return;
+      this.beginChargeShot();
+      this.stateManager.updateChargePower(power);
+      this.playerController.setChargingCompression(power);
+      this.cpuTurnTimeout = window.setTimeout(() => {
+        if (this.disposed) return;
+        this.releaseChargeShot();
+      }, 420);
+    }, 620);
+  }
+
+  private handleShootoutOutcome(scored: boolean, reason: string) {
+    const snap = this.stateManager.getSnapshot();
+    const so = snap.shootout;
+    if (!so || so.phase !== 'SHOOTING') return;
+
+    const kickerLabel =
+      so.turn === 'p1'
+        ? 'Player 1'
+        : so.opponent === 'cpu'
+        ? 'CPU'
+        : 'Player 2';
+    const note = scored
+      ? `${kickerLabel} SCORES!`
+      : `${kickerLabel} missed — ${reason}`;
+
+    this.stateManager.setShootoutTurnResult(scored, note);
+
+    const updated = this.stateManager.getSnapshot().shootout;
+    if (!updated || updated.winner) {
+      return;
+    }
+
+    this.clearPendingShootoutTimers();
+    this.shootoutAdvanceTimeout = window.setTimeout(() => {
+      if (this.disposed) return;
+      const latest = this.stateManager.getSnapshot().shootout;
+      if (!latest || latest.winner) return;
+
+      const nextTurn = latest.turn === 'p1' ? 'p2' : 'p1';
+      const nextRound = nextTurn === 'p1' ? latest.round + 1 : latest.round;
+      const nextKeeperX =
+        latest.opponent === 'cpu' && nextTurn === 'p1'
+          ? Number(((Math.random() - 0.5) * 1.6).toFixed(2))
+          : 0;
+      const nextKeeperZ = -7.65;
+      const nextKeeperAngle =
+        latest.opponent === 'cpu' && nextTurn === 'p1'
+          ? Math.round((Math.random() - 0.5) * 18)
+          : 0;
+
+      const lvl = this.buildShootoutLevel(
+        nextKeeperX,
+        nextKeeperZ,
+        nextKeeperAngle,
+        nextRound
+      );
+      this.currentLevel = lvl;
+      this.colliders = this.levelManager.buildCollidersForLevel(lvl);
+      this.goalBlockers = [];
+      this.resetBallToStart();
+      this.playerController.loadObstacles(lvl.obstacles);
+      this.playerController.hideStriker();
+      this.playerController.setStrikerRingColor(
+        nextTurn === 'p1' ? 0x3b82f6 : 0xf59e0b
+      );
+      this.confettiMesh.visible = false;
+      this.goalScoredThisAttempt = false;
+      this.settleAfterMissTimer = 0;
+      this.simElapsedTimer = 0;
+
+      this.stateManager.advanceShootoutTurn(
+        nextKeeperX,
+        nextKeeperZ,
+        nextKeeperAngle
+      );
+      this.onLevelChange?.(lvl);
+      this.refreshTrajectoryPreview();
+    }, scored ? 1550 : 1200);
+  }
+
+  // =========================================================================
+  // KNOCKOUT CUP TOURNAMENT & DAILY CHALLENGE MODES
+  // =========================================================================
+  private buildCupRoundLevel(roundIndex: number, turn: 'p1' | 'cpu'): LevelData {
+    const def = CUP_BRACKET_ROUNDS[roundIndex] ?? CUP_BRACKET_ROUNDS[0];
+    const ballX = roundIndex === 0 ? 0 : roundIndex === 1 ? -0.9 : roundIndex === 2 ? 0.95 : 0;
+    const ballZ = 2.3 + roundIndex * 0.15;
+
+    const obstacles: ObstacleCardDef[] = [];
+    if (turn === 'p1') {
+      obstacles.push({
+        id: 'cup_gk',
+        x: 0,
+        z: -7.65,
+        angleDeg: 0,
+        number: 1,
+        name: def.keeperName,
+        role: 'keeper',
+        teamColor: 'slate',
+        motion:
+          roundIndex >= 1
+            ? {
+                axis: 'x',
+                range: 0.75 + roundIndex * 0.16,
+                speed: 1.45 + roundIndex * 0.28,
+                phase: roundIndex * 0.9,
+              }
+            : undefined,
+      });
+      if (roundIndex >= 1) {
+        obstacles.push({
+          id: 'cup_d1',
+          x: roundIndex === 1 ? -0.75 : -0.95,
+          z: -1.65,
+          angleDeg: 0,
+          number: 4,
+          name: 'WALL 1',
+          role: 'defender',
+          teamColor: 'red',
+        });
+      }
+      if (roundIndex >= 2) {
+        obstacles.push({
+          id: 'cup_d2',
+          x: 0.95,
+          z: -1.65,
+          angleDeg: 0,
+          number: 5,
+          name: 'WALL 2',
+          role: 'defender',
+          teamColor: 'red',
+        });
+      }
+      if (roundIndex >= 3) {
+        obstacles.push({
+          id: 'cup_tm',
+          x: 1.9,
+          z: -1.4,
+          angleDeg: -20,
+          number: 14,
+          name: 'KAITO',
+          role: 'teammate',
+          teamColor: 'teal',
+        });
+      }
+    } else {
+      obstacles.push({
+        id: 'cup_p_gk',
+        x: this.cupKeeperPose.x,
+        z: this.cupKeeperPose.z,
+        angleDeg: this.cupKeeperPose.angleDeg,
+        number: 1,
+        name: 'YOU GK',
+        role: 'keeper',
+        teamColor: 'slate',
+      });
+    }
+
+    const targets: GoalTargetDef[] =
+      turn === 'p1'
+        ? [
+            {
+              id: `cup_gt_${roundIndex}`,
+              x: roundIndex % 2 === 0 ? 1.05 : -1.05,
+              y: roundIndex >= 2 ? 0.85 : 0.45,
+              radius: 0.35,
+              bonusPoints: 200,
+            },
+          ]
+        : [];
+
+    return {
+      id: 980 + roundIndex,
+      title: `${def.roundName} vs ${def.opponentName}`,
+      subtitle: 'Win the 3-kick shootout to advance in the Knockout Cup!',
+      category: 'Knockout Cup',
+      parRepositions: 0,
+      ballStart: { x: ballX, z: ballZ },
+      obstacles,
+      sideRails: roundIndex >= 2,
+      goalBlocker: roundIndex === 3 ? '4_corners' : roundIndex === 2 ? 'top_half_blocked' : 'none',
+      goalTargets: targets,
+      hint: 'Score and hit bonus target rings for extra Cup leaderboard points!',
+      verifiedShot: { strikerX: ballX, strikerZ: ballZ + 1.0, angleDeg: 0, power: 0.74 },
+    };
+  }
+
+  startCupTournament(roundIndex = 0, carryPoints = 0, carryTargets = 0) {
+    this.clearPendingShootoutTimers();
+    this.testingCustomDraft = null;
+    this.activeCustomLevelData = null;
+
+    const clampedRound = Math.max(0, Math.min(CUP_BRACKET_ROUNDS.length - 1, roundIndex));
+    const def = CUP_BRACKET_ROUNDS[clampedRound];
+    this.cupKeeperPose = { x: 0, z: -7.65, angleDeg: 0 };
+
+    const lvl = this.buildCupRoundLevel(clampedRound, 'p1');
+    this.currentLevel = lvl;
+    this.colliders = this.levelManager.buildCollidersForLevel(lvl);
+    this.goalBlockers = this.levelManager.buildGoalBlockersForLevel(lvl);
+
+    this.replayController.stopPlayback();
+    this.replayController.cancelCapture();
+    this.resetBallToStart();
+    this.playerController.loadObstacles(lvl.obstacles);
+    this.playerController.hideStriker();
+    this.playerController.setStrikerRingColor(0x3b82f6);
+    this.sideRailsGroup.visible = lvl.sideRails;
+    this.rebuildGoalBlockerVisuals();
+    this.rebuildGoalTargetVisuals();
+    this.shotController.cancelCharge();
+    this.goalScoredThisAttempt = false;
+    this.settleAfterMissTimer = 0;
+    this.simElapsedTimer = 0;
+    this.shotTargetsHit = 0;
+    this.shotWallPasses = 0;
+    this.crowdExcite = 0;
+    this.whiffMissReason = null;
+    this.whiffTimer = 0;
+    this.confettiMesh.visible = false;
+
+    this.stateManager.startCupRound({
+      roundIndex: clampedRound,
+      roundName: def.roundName,
+      opponentName: def.opponentName,
+      opponentColor: def.opponentColor,
+      opponentDifficulty: def.difficulty,
+      kicksPerTeam: 3,
+      playerMarks: [],
+      cpuMarks: [],
+      playerScore: 0,
+      cpuScore: 0,
+      turn: 'p1',
+      phase: 'STRIKER_AIM',
+      statusText: `${def.roundName}: Place striker & shoot past ${def.keeperName}!`,
+      targetHits: carryTargets,
+      totalCupPoints: carryPoints,
+    });
+
+    this.onLevelChange?.(lvl);
+    this.audioManager.playWhistle();
+    this.rolledWeatherStageKey = `cup_${clampedRound}`;
+    if (this.weatherMode === 'dynamic') {
+      this.rollWeatherAndWind(false, true);
+    }
+    this.refreshTrajectoryPreview();
+  }
+
+  advanceCupRound() {
+    const cup = this.stateManager.getSnapshot().cup;
+    if (!cup || cup.phase !== 'ROUND_WIN') return;
+    this.startCupTournament(
+      cup.roundIndex + 1,
+      cup.totalCupPoints,
+      cup.targetHits
+    );
+  }
+
+  setCupKeeperPose(x: number, z: number, angleDeg: number) {
+    const snap = this.stateManager.getSnapshot();
+    if (snap.mode !== 'cup' || snap.cup?.phase !== 'KEEPER_SETUP') return;
+    const cx = Number(THREE.MathUtils.clamp(x, -1.38, 1.38).toFixed(2));
+    const cz = Number(THREE.MathUtils.clamp(z, -7.95, -5.5).toFixed(2));
+    const ca = Math.round(THREE.MathUtils.clamp(angleDeg, -32, 32));
+    this.cupKeeperPose = { x: cx, z: cz, angleDeg: ca };
+    const gk = this.colliders[0];
+    if (gk) {
+      gk.x = cx;
+      gk.baseX = cx;
+      gk.z = cz;
+      gk.baseZ = cz;
+      gk.angle = (ca * Math.PI) / 180;
+    }
+    this.playerController.updateObstacleTransform(0, cx, cz, ca);
+  }
+
+  getCupKeeperPose() {
+    return { ...this.cupKeeperPose };
+  }
+
+  confirmCupKeeperSetup() {
+    const snap = this.stateManager.getSnapshot();
+    if (snap.mode !== 'cup' || snap.cup?.phase !== 'KEEPER_SETUP') return;
+    this.stateManager.confirmCupKeeperSetup();
+    this.audioManager.playWhistle();
+    this.scheduleCpuCupKick();
+  }
+
+  private scheduleCpuCupKick() {
+    this.clearPendingShootoutTimers();
+    const snap = this.stateManager.getSnapshot();
+    const cup = snap.cup;
+    if (!cup || cup.phase !== 'STRIKER_AIM') return;
+
+    const gkX = this.cupKeeperPose.x;
+    const preferRight = gkX < 0;
+    const targetGoalX =
+      (preferRight ? 1 : -1) * (0.9 + Math.random() * 0.48) +
+      (Math.random() - 0.5) * (0.45 - cup.roundIndex * 0.08);
+    const bx = this.currentLevel.ballStart.x;
+    const bz = this.currentLevel.ballStart.z;
+    const toGoalRad = Math.atan2(-(targetGoalX - bx), -(TARGET_GOAL_Z - bz));
+    const shotDist = Math.random() < 0.3 ? 0.72 : 1.18 + Math.random() * 0.14;
+    const aimOffsetDeg = (Math.random() - 0.5) * (16 - cup.roundIndex * 2.5);
+    const finalAngleRad = toGoalRad + (aimOffsetDeg * Math.PI) / 180;
+
+    const sx = bx + Math.sin(finalAngleRad) * shotDist;
+    const sz = bz + Math.cos(finalAngleRad) * shotDist;
+    const power = Number((0.66 + cup.roundIndex * 0.04 + Math.random() * 0.14).toFixed(2));
+
+    this.playerController.setStrikerRingColor(0xf59e0b);
+    this.playerController.placeStriker(sx, sz, finalAngleRad);
+    this.stateManager.setAngleDeg(Math.round((finalAngleRad * 180) / Math.PI));
+    this.stateManager.setLoftRatio(computeLoftRatioFromDistance(shotDist));
+    this.stateManager.onStrikerPlaced();
+    this.audioManager.playPlaceCard();
+    this.refreshTrajectoryPreview();
+
+    this.cpuTurnTimeout = window.setTimeout(() => {
+      if (this.disposed) return;
+      this.beginChargeShot();
+      this.stateManager.updateChargePower(power);
+      this.playerController.setChargingCompression(power);
+      this.cpuTurnTimeout = window.setTimeout(() => {
+        if (this.disposed) return;
+        this.releaseChargeShot();
+      }, 420);
+    }, 620);
+  }
+
+  private handleCupOutcome(scored: boolean, reason: string) {
+    const snap = this.stateManager.getSnapshot();
+    const cup = snap.cup;
+    if (!cup || cup.phase !== 'SHOOTING') return;
+
+    const note =
+      cup.turn === 'p1'
+        ? scored
+          ? 'GOAL SCORED!'
+          : `Saved / Missed — ${reason}`
+        : scored
+        ? `${cup.opponentName} scores!`
+        : `You kept it out! (${reason})`;
+
+    this.stateManager.setCupTurnResult(
+      scored,
+      note,
+      this.shotTargetsHit,
+      this.shotWallPasses
+    );
+
+    const updated = this.stateManager.getSnapshot().cup;
+    if (!updated) return;
+
+    if (updated.phase === 'CHAMPION') {
+      this.audioManager.playCupFanfare();
+      const updatedSave = this.storageManager.recordCupResult(
+        true,
+        updated.totalCupPoints,
+        4
+      );
+      this.onSaveDataChange?.(updatedSave);
+      return;
+    }
+
+    if (updated.phase === 'ROUND_LOSS') {
+      const updatedSave = this.storageManager.recordCupResult(
+        false,
+        updated.totalCupPoints,
+        updated.roundIndex
+      );
+      this.onSaveDataChange?.(updatedSave);
+      return;
+    }
+
+    if (updated.phase === 'ROUND_WIN') {
+      return;
+    }
+
+    // Continue next turn in this Cup match
+    this.clearPendingShootoutTimers();
+    this.shootoutAdvanceTimeout = window.setTimeout(() => {
+      if (this.disposed) return;
+      const latest = this.stateManager.getSnapshot().cup;
+      if (!latest || latest.phase === 'ROUND_WIN' || latest.phase === 'ROUND_LOSS' || latest.phase === 'CHAMPION') {
+        return;
+      }
+      const nextTurn: 'p1' | 'cpu' = latest.turn === 'p1' ? 'cpu' : 'p1';
+      this.cupKeeperPose = { x: 0, z: -7.65, angleDeg: 0 };
+      const lvl = this.buildCupRoundLevel(latest.roundIndex, nextTurn);
+      this.currentLevel = lvl;
+      this.colliders = this.levelManager.buildCollidersForLevel(lvl);
+      this.goalBlockers = this.levelManager.buildGoalBlockersForLevel(lvl);
+      this.resetBallToStart();
+      this.playerController.loadObstacles(lvl.obstacles);
+      this.playerController.hideStriker();
+      this.playerController.setStrikerRingColor(
+        nextTurn === 'p1' ? 0x3b82f6 : 0xf59e0b
+      );
+      this.sideRailsGroup.visible = lvl.sideRails;
+      this.rebuildGoalBlockerVisuals();
+      this.rebuildGoalTargetVisuals();
+      this.confettiMesh.visible = false;
+      this.goalScoredThisAttempt = false;
+      this.settleAfterMissTimer = 0;
+      this.simElapsedTimer = 0;
+      this.shotTargetsHit = 0;
+      this.shotWallPasses = 0;
+
+      const statusText =
+        nextTurn === 'p1'
+          ? `${latest.roundName}: Your Kick vs ${CUP_BRACKET_ROUNDS[latest.roundIndex].keeperName}`
+          : `${latest.roundName}: Drag your Keeper to defend ${latest.opponentName}'s kick!`;
+
+      this.stateManager.advanceCupTurn(nextTurn, statusText);
+      this.onLevelChange?.(lvl);
+      this.refreshTrajectoryPreview();
+    }, scored ? 1500 : 1150);
+  }
+
+  startDailyChallenge() {
+    this.clearPendingShootoutTimers();
+    this.testingCustomDraft = null;
+    this.activeCustomLevelData = null;
+
+    const bundle = generateDailyChallenge(getTodayDateKey());
+    this.dailyDateKey = bundle.dateKey;
+    this.rolledWeatherStageKey = `daily_${bundle.dateKey}`;
+    this.activeWeather = bundle.weatherId;
+    this.currentWind = { ...bundle.wind };
+    this.targetWind = { ...bundle.wind };
+    this.stateManager.setAtmosphereState(
+      this.weatherMode,
+      this.activeWeather,
+      this.currentWind
+    );
+    this.applyLightingValues(this.currentLightingLevel);
+
+    this.applyLevelData(bundle.level, 'daily');
+  }
+
+  setShotTechnique(technique: ShotTechnique) {
+    this.stateManager.setShotTechnique(technique);
+    this.refreshTrajectoryPreview();
+  }
+
+  private applyLevelData(level: LevelData, mode?: GameMode) {
+    this.clearPendingShootoutTimers();
+    const snap = this.stateManager.getSnapshot();
+    const targetMode =
+      mode ?? (snap.mode === 'shootout' || snap.mode === 'cup' ? 'challenge' : snap.mode);
     this.currentLevel = level;
     this.colliders = this.levelManager.buildCollidersForLevel(level);
     this.goalBlockers = this.levelManager.buildGoalBlockersForLevel(level);
@@ -728,12 +1731,17 @@ export class GameController {
     this.resetBallToStart();
     this.playerController.loadObstacles(level.obstacles);
     this.playerController.hideStriker();
+    this.playerController.setStrikerRingColor(0x3b82f6);
     this.sideRailsGroup.visible = level.sideRails;
     this.rebuildGoalBlockerVisuals();
+    this.rebuildGoalTargetVisuals();
 
     this.shotController.cancelCharge();
     this.goalScoredThisAttempt = false;
     this.settleAfterMissTimer = 0;
+    this.simElapsedTimer = 0;
+    this.shotTargetsHit = 0;
+    this.shotWallPasses = 0;
     this.crowdExcite = 0;
     this.whiffMissReason = null;
     this.whiffTimer = 0;
@@ -743,7 +1751,15 @@ export class GameController {
       customLevelId: level.customId ?? null,
       title: level.title,
       category: level.category,
+      dailyDateKey: targetMode === 'daily' ? this.dailyDateKey : '',
     });
+    const stageKey = `${level.id}:${level.customId ?? ''}`;
+    if (stageKey !== this.rolledWeatherStageKey) {
+      this.rolledWeatherStageKey = stageKey;
+      if (this.weatherMode === 'dynamic') {
+        this.rollWeatherAndWind(false, true);
+      }
+    }
     this.onLevelChange?.(level);
     this.refreshTrajectoryPreview();
   }
@@ -775,11 +1791,55 @@ export class GameController {
   }
 
   setMode(mode: GameMode) {
+    if (mode === 'shootout') {
+      this.startShootout('cpu');
+      return;
+    }
+    if (mode === 'full_match') {
+      this.startFullMatch('cpu');
+      return;
+    }
+    if (mode === 'cup') {
+      this.startCupTournament(0);
+      return;
+    }
+    if (mode === 'daily') {
+      this.startDailyChallenge();
+      return;
+    }
+    const prevMode = this.stateManager.getSnapshot().mode;
+    if (
+      prevMode === 'shootout' ||
+      prevMode === 'cup' ||
+      prevMode === 'daily' ||
+      prevMode === 'full_match'
+    ) {
+      const save = this.storageManager.load();
+      this.loadLevel(save.unlockedLevel, mode);
+      return;
+    }
     this.stateManager.setMode(mode);
     this.refreshTrajectoryPreview();
   }
 
   resetCurrentLevel() {
+    const snap = this.stateManager.getSnapshot();
+    if (snap.mode === 'full_match' && snap.fullMatch) {
+      this.startFullMatch(snap.fullMatch.opponent);
+      return;
+    }
+    if (snap.mode === 'shootout' && snap.shootout) {
+      this.startShootout(snap.shootout.opponent);
+      return;
+    }
+    if (snap.mode === 'cup') {
+      this.startCupTournament(0);
+      return;
+    }
+    if (snap.mode === 'daily') {
+      this.startDailyChallenge();
+      return;
+    }
     if (this.currentLevel?.isCustom && this.testingCustomDraft) {
       this.applyLevelData(
         this.levelManager.customToLevelData(
@@ -800,8 +1860,18 @@ export class GameController {
     this.resetBallToStart();
     this.goalScoredThisAttempt = false;
     this.settleAfterMissTimer = 0;
+    this.simElapsedTimer = 0;
+    this.shotTargetsHit = 0;
+    this.shotWallPasses = 0;
     this.whiffMissReason = null;
     this.whiffTimer = 0;
+    this.goalTargetRigs.forEach((r) => r.setHit(false));
+    this.colliders.forEach((c) => {
+      c.diveX = 0;
+      c.tiltX = 0;
+      c.tiltZ = 0;
+      if (!c.motion) c.x = c.baseX;
+    });
     this.refreshTrajectoryPreview();
   }
 
@@ -816,6 +1886,7 @@ export class GameController {
       spinY: 0,
     };
     this.physicsEngine.resetAccumulator();
+    this.clearBallTrail();
     this.ballController.sync(this.ballBody, 0);
     this.placementZoneRing.position.set(
       this.ballBody.x,
@@ -838,15 +1909,15 @@ export class GameController {
     if (!cand.valid) return false;
 
     const angleDeg = Math.round((cand.angleRad * 180) / Math.PI);
+    const localRight = this.computeBallLocalRight(cand.x, cand.z, cand.angleRad);
 
     this.playerController.hidePlacementPreview();
     this.playerController.placeStriker(cand.x, cand.z, cand.angleRad);
     this.stateManager.setAngleDeg(angleDeg);
     this.stateManager.setLoftRatio(cand.loftRatio);
-    this.stateManager.setStrikerEdgeOffset(
-      this.computeBallLocalRight(cand.x, cand.z, cand.angleRad)
-    );
+    this.stateManager.setStrikerEdgeOffset(localRight);
     this.stateManager.onStrikerPlaced();
+    this.playerController.updateContactGuide(localRight, true);
     this.audioManager.playPlaceCard();
     this.refreshTrajectoryPreview();
     return true;
@@ -876,15 +1947,19 @@ export class GameController {
       v.strikerX - this.currentLevel.ballStart.x,
       v.strikerZ - this.currentLevel.ballStart.z
     );
+    const localRight = this.computeBallLocalRight(
+      v.strikerX,
+      v.strikerZ,
+      angleRad
+    );
     this.resetBallToStart();
     this.playerController.placeStriker(v.strikerX, v.strikerZ, angleRad);
     this.stateManager.setAngleDeg(v.angleDeg);
     this.stateManager.setLoftRatio(computeLoftRatioFromDistance(dist));
-    this.stateManager.setStrikerEdgeOffset(
-      this.computeBallLocalRight(v.strikerX, v.strikerZ, angleRad)
-    );
+    this.stateManager.setStrikerEdgeOffset(localRight);
     this.stateManager.updateChargePower(v.power);
     this.stateManager.onStrikerPlaced();
+    this.playerController.updateContactGuide(localRight, true);
     this.audioManager.playPlaceCard();
     this.refreshTrajectoryPreview();
   }
@@ -902,9 +1977,9 @@ export class GameController {
     const rad = (deg * Math.PI) / 180;
     this.playerController.setStrikerAngle(rad);
     const t = this.playerController.getStrikerTransform();
-    this.stateManager.setStrikerEdgeOffset(
-      this.computeBallLocalRight(t.x, t.z, rad)
-    );
+    const localRight = this.computeBallLocalRight(t.x, t.z, rad);
+    this.stateManager.setStrikerEdgeOffset(localRight);
+    this.playerController.updateContactGuide(localRight, true);
     this.refreshTrajectoryPreview();
   }
 
@@ -955,6 +2030,7 @@ export class GameController {
     );
     this.stateManager.setLoftRatio(computeLoftRatioFromDistance(actualDist));
     this.stateManager.setStrikerEdgeOffset(clampedEdge);
+    this.playerController.updateContactGuide(clampedEdge, true);
     this.refreshTrajectoryPreview();
   }
 
@@ -976,11 +2052,17 @@ export class GameController {
     const snap = this.stateManager.getSnapshot();
     if (!snap.hasPlacedStriker) return;
     if (snap.state !== 'AIMING') return;
+    if (snap.mode === 'full_match' && snap.fullMatch?.phase !== 'AIMING') {
+      return;
+    }
 
     this.playerController.hidePlacementPreview();
     this.resetBallToStart();
     this.shotController.startCharge();
     this.stateManager.beginCharging();
+    if (snap.mode === 'practice') {
+      this.refreshTrajectoryPreview();
+    }
   }
 
   releaseChargeShot() {
@@ -993,20 +2075,29 @@ export class GameController {
     }
 
     const power = snap.chargePower;
+    const technique = snap.shotTechnique;
     const shot = this.shotController.releaseShot(
       this.physicsEngine,
       t.x,
       t.z,
       t.angle,
       this.currentLevel.ballStart,
-      power
+      power,
+      technique
     );
     this.ballBody = shot.ball;
+    this.clearBallTrail();
+    this.playerController.updateContactGuide(0, false);
 
     this.playerController.triggerSnapRelease(power);
     this.audioManager.playCardSnap(shot.hit ? power : power * 0.45);
     this.goalScoredThisAttempt = false;
     this.settleAfterMissTimer = 0;
+    this.simElapsedTimer = 0;
+    this.shotMotionStart = this.motionElapsed;
+    this.shotTargetsHit = 0;
+    this.shotWallPasses = 0;
+    this.goalTargetRigs.forEach((r) => r.setHit(false));
 
     // Begin frame capture for Multi-Angle Slow-Motion Replay!
     const save = this.storageManager.load();
@@ -1022,7 +2113,16 @@ export class GameController {
       power,
       playerId: save.selectedPlayerId,
       ballId: save.selectedBallId,
+      wind: { ...this.currentWind },
+      weatherId: this.activeWeather,
+      technique,
     };
+
+    if (shot.hit && this.currentWind.speedKmh >= 15) {
+      this.audioManager.playGustWhoosh(
+        Math.min(1, this.currentWind.speedKmh / 34)
+      );
+    }
 
     this.replayController.beginCapture({
       levelId: this.currentLevel.id,
@@ -1032,6 +2132,8 @@ export class GameController {
       strikerAngle: t.angle,
       ballStart: this.currentLevel.ballStart,
       shotSetup,
+      wind: { ...this.currentWind },
+      weatherId: this.activeWeather,
     });
 
     if (!shot.hit) {
@@ -1050,7 +2152,7 @@ export class GameController {
     this.stateManager.beginSimulation();
   }
 
-  // --- Player, Ball, Pitch & Lighting Controls ---
+  // --- Player, Ball, Pitch, Weather & Stadium Lighting Controls ---
   selectPlayerVersion(playerId: string) {
     const ver = getPlayerVersion(playerId);
     this.playerController.setPlayerVersion(ver);
@@ -1078,13 +2180,186 @@ export class GameController {
     this.onSaveDataChange?.(save);
   }
 
+  private isWetWeather(w: ResolvedWeatherId): boolean {
+    return w === 'rain' || w === 'storm';
+  }
+
+  private buildWindState(
+    x: number,
+    z: number,
+    gustStrength: number,
+    gustPhase: number
+  ): WindState {
+    const mag = Math.hypot(x, z);
+    const speedKmh = mag < 0.08 ? 0 : Math.round(mag * 7.2);
+    // 0 deg = blowing toward goal (-Z), +90 = +X right, 180 = +Z headwind, 270 = -X left
+    const angleDeg =
+      mag < 0.08
+        ? 0
+        : Math.round(((Math.atan2(x, -z) * 180) / Math.PI + 360) % 360);
+    return {
+      x: Number(x.toFixed(3)),
+      z: Number(z.toFixed(3)),
+      gustStrength: Number(gustStrength.toFixed(3)),
+      gustPhase: Number(gustPhase.toFixed(3)),
+      speedKmh,
+      angleDeg,
+    };
+  }
+
+  private generateWindForWeather(w: ResolvedWeatherId): WindState {
+    if (w === 'clear') {
+      return this.buildWindState(0, 0, 0, 0);
+    }
+    const minMag = w === 'breezy' ? 1.8 : w === 'rain' ? 2.1 : 3.4;
+    const maxMag = w === 'breezy' ? 3.5 : w === 'rain' ? 3.9 : 5.3;
+    const mag = minMag + Math.random() * (maxMag - minMag);
+
+    // Favor crosswind & diagonal directions so players feel ball curve cleanly
+    const sign = Math.random() < 0.5 ? 1 : -1;
+    const crossBiasDeg = sign * (38 + Math.random() * 105);
+    const rad = (crossBiasDeg * Math.PI) / 180;
+    const wx = Math.sin(rad) * mag;
+    const wz = -Math.cos(rad) * mag;
+    const gustStrength =
+      w === 'storm'
+        ? 0.72 + Math.random() * 0.28
+        : 0.44 + Math.random() * 0.38;
+    const gustPhase = Math.random() * Math.PI * 2;
+    return this.buildWindState(wx, wz, gustStrength, gustPhase);
+  }
+
+  private rollWeatherAndWind(
+    playCue: boolean,
+    immediate: boolean,
+    forceBreezy = false
+  ) {
+    let resolved: ResolvedWeatherId;
+    if (this.weatherMode === 'dynamic') {
+      const r = Math.random();
+      resolved = forceBreezy
+        ? 'breezy'
+        : r < 0.46
+        ? 'breezy'
+        : r < 0.72
+        ? 'rain'
+        : r < 0.88
+        ? 'clear'
+        : 'storm';
+    } else {
+      resolved = this.weatherMode;
+    }
+
+    this.activeWeather = resolved;
+    this.targetWind = this.generateWindForWeather(resolved);
+    if (immediate) {
+      this.currentWind = { ...this.targetWind };
+    }
+
+    if (playCue && this.targetWind.speedKmh >= 12) {
+      this.audioManager.playGustWhoosh(
+        Math.min(1, this.targetWind.speedKmh / 34)
+      );
+    }
+
+    this.stateManager.setAtmosphereState(
+      this.weatherMode,
+      this.activeWeather,
+      immediate ? this.currentWind : this.targetWind
+    );
+    this.applyLightingValues(this.currentLightingLevel);
+  }
+
+  setWeatherMode(mode: WeatherModeId) {
+    this.weatherMode = mode;
+    const save = this.storageManager.setSelectedWeather(mode);
+    this.onSaveDataChange?.(save);
+    this.rollWeatherAndWind(true, true);
+    this.refreshTrajectoryPreview();
+  }
+
+  rollNewWindGust() {
+    if (this.weatherMode === 'clear') {
+      this.weatherMode = 'breezy';
+      const save = this.storageManager.setSelectedWeather('breezy');
+      this.onSaveDataChange?.(save);
+    }
+    this.rollWeatherAndWind(true, true);
+    this.refreshTrajectoryPreview();
+  }
+
+  setLightingPreset(presetId: StadiumLightingId) {
+    this.lightingPresetId = presetId;
+    this.stateManager.setLightingPresetId(presetId);
+    this.applyLightingValues(this.currentLightingLevel);
+    const save = this.storageManager.setSelectedLightingPreset(presetId);
+    this.onSaveDataChange?.(save);
+  }
+
   private applyLightingValues(level: number) {
     const clamped = Math.max(0.35, Math.min(1.3, level));
-    this.renderer.toneMappingExposure = 0.56 + 0.52 * clamped;
-    this.hemiLight.intensity = 0.82 * clamped;
-    this.keyLight.intensity = 1.42 * clamped;
-    this.rimLight.intensity = 0.46 * clamped;
-    this.scene.environmentIntensity = 0.4 * clamped;
+    this.currentLightingLevel = clamped;
+    const preset = getStadiumLightingPreset(this.lightingPresetId);
+
+    const isRain = this.activeWeather === 'rain';
+    const isStorm = this.activeWeather === 'storm';
+    const weatherIntensityMul = isStorm ? 0.68 : isRain ? 0.84 : 1.0;
+    const fogFactor = isStorm ? 0.54 : isRain ? 0.68 : 1.0;
+    const lightningBoost = this.currentLightningFlash * 1.15;
+
+    // Blend sky/fog toward slate during rain/storm, then briefly brighten on lightning
+    _colorTmp.setHex(preset.skyHex);
+    if (isStorm) {
+      _colorTmp.lerp(new THREE.Color(0x1e293b), 0.52);
+    } else if (isRain) {
+      _colorTmp.lerp(new THREE.Color(0x64748b), 0.32);
+    }
+    if (lightningBoost > 0.02) {
+      _colorTmp.lerp(new THREE.Color(0xdbeafe), Math.min(0.6, lightningBoost * 0.45));
+    }
+
+    (this.scene.background as THREE.Color).copy(_colorTmp);
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.copy(_colorTmp);
+      this.scene.fog.near = preset.fogNear * fogFactor;
+      this.scene.fog.far = preset.fogFar * fogFactor;
+    }
+
+    this.renderer.toneMappingExposure =
+      preset.exposureBase + 0.52 * clamped * weatherIntensityMul + lightningBoost * 0.14;
+
+    this.hemiLight.color.setHex(preset.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(preset.hemiGroundHex);
+    this.hemiLight.intensity =
+      preset.hemiIntensity * clamped * weatherIntensityMul + lightningBoost * 0.45;
+
+    this.keyLight.color.setHex(preset.keyHex);
+    this.keyLight.position.set(...preset.keyPos);
+    this.keyLight.intensity =
+      preset.keyIntensity * clamped * weatherIntensityMul + lightningBoost * 0.6;
+
+    this.rimLight.color.setHex(lightningBoost > 0.05 ? 0xe0f2fe : preset.rimHex);
+    this.rimLight.position.set(...preset.rimPos);
+    this.rimLight.intensity =
+      preset.rimIntensity * clamped + lightningBoost * 1.35;
+
+    this.scene.environmentIntensity =
+      preset.envIntensity * clamped * weatherIntensityMul;
+
+    const stormFloodBoost = isStorm ? 1.55 : isRain ? 0.55 : 0;
+    const floodIntensity =
+      (preset.floodlightIntensity + stormFloodBoost) * (0.45 + 0.55 * clamped);
+    const emissiveIntensity =
+      preset.lampEmissiveIntensity + (isStorm ? 0.9 : isRain ? 0.35 : 0);
+    this.stadiumRig?.setFloodlights(
+      floodIntensity,
+      preset.floodlightHex,
+      emissiveIntensity
+    );
+
+    if (this.matTopMat) {
+      this.matTopMat.roughness = isStorm ? 0.48 : isRain ? 0.56 : 0.86;
+    }
   }
 
   setLightingLevel(level: number) {
@@ -1101,6 +2376,7 @@ export class GameController {
   openReplay(recordingId?: string) {
     const rec = this.replayController.startPlayback(recordingId);
     if (!rec) return;
+    this.clearBallTrail();
     this.trajectoryDotsMesh.count = 0;
     this.reboundRingsMesh.count = 0;
     this.confettiMesh.visible = false;
@@ -1110,6 +2386,7 @@ export class GameController {
 
   closeReplay() {
     this.replayController.stopPlayback();
+    this.clearBallTrail();
     this.cameraController.setReplayLimits(false);
     this.stateManager.exitReplay();
     const snap = this.stateManager.getSnapshot();
@@ -1121,6 +2398,7 @@ export class GameController {
       });
       this.netShake = 0;
       this.goalRig.netGroup.position.z = 0;
+      this.goalRig.netGroup.rotation.y = 0;
       this.refreshTrajectoryPreview();
     }
     this.cameraController.setPreset('default');
@@ -1204,11 +2482,26 @@ export class GameController {
     } else {
       this.loadLevel(shot.levelId, 'practice');
     }
+    if (shot.wind) {
+      this.activeWeather = shot.weatherId ?? 'breezy';
+      this.currentWind = { ...shot.wind };
+      this.targetWind = { ...shot.wind };
+      this.stateManager.setAtmosphereState(
+        this.weatherMode,
+        this.activeWeather,
+        this.currentWind
+      );
+      this.applyLightingValues(this.currentLightingLevel);
+    }
+
     const angleRad = (shot.angleDeg * Math.PI) / 180;
     const dist = Math.hypot(
       shot.strikerX - this.currentLevel.ballStart.x,
       shot.strikerZ - this.currentLevel.ballStart.z
     );
+    if (shot.technique) {
+      this.stateManager.setShotTechnique(shot.technique);
+    }
     this.resetBallToStart();
     this.playerController.placeStriker(shot.strikerX, shot.strikerZ, angleRad);
     this.stateManager.setAngleDeg(shot.angleDeg);
@@ -1227,6 +2520,20 @@ export class GameController {
     }
     this.selectPlayerVersion(shot.playerId);
     this.selectBallVersion(shot.ballId);
+    if (shot.technique) {
+      this.stateManager.setShotTechnique(shot.technique);
+    }
+    if (shot.wind) {
+      this.activeWeather = shot.weatherId ?? 'breezy';
+      this.currentWind = { ...shot.wind };
+      this.targetWind = { ...shot.wind };
+      this.stateManager.setAtmosphereState(
+        this.weatherMode,
+        this.activeWeather,
+        this.currentWind
+      );
+      this.applyLightingValues(this.currentLightingLevel);
+    }
 
     const rec = this.simulateShotToRecording(this.currentLevel, shot);
     this.replayController.loadExternalRecording(rec);
@@ -1257,17 +2564,21 @@ export class GameController {
   ): ReplayRecording {
     const engine = new PhysicsEngine();
     const angleRad = (setup.angleDeg * Math.PI) / 180;
+    const technique = setup.technique ?? 'standard';
     const impulse = engine.computeShotImpulse(
       setup.strikerX,
       setup.strikerZ,
       angleRad,
       level.ballStart.x,
       level.ballStart.z,
-      setup.power
+      setup.power,
+      technique
     );
 
     const simObstacles = this.levelManager.buildCollidersForLevel(level);
     const blockers = this.levelManager.buildGoalBlockersForLevel(level);
+    const targets = level.goalTargets ?? [];
+    const hitTargets = new Set<string>();
 
     const ball: BallBody = impulse.hit
       ? {
@@ -1278,6 +2589,9 @@ export class GameController {
           vy: impulse.hopVy,
           vz: impulse.vz,
           spinY: impulse.spinY,
+          technique: impulse.technique,
+          dipSpin: impulse.dipSpin,
+          knucklePhase: impulse.knucklePhase,
         }
       : {
           x: level.ballStart.x,
@@ -1309,6 +2623,8 @@ export class GameController {
     let postGoalSteps = 0;
     let settleSteps = 0;
 
+    const wetTurf = this.isWetWeather(setup.weatherId ?? 'clear');
+
     const maxSteps = Math.floor(6.5 / FIXED_DT);
     for (let s = 0; s < maxSteps; s++) {
       const t = (s + 1) * FIXED_DT;
@@ -1322,7 +2638,14 @@ export class GameController {
           level.sideRails,
           scored,
           stepEvents,
-          blockers
+          blockers,
+          setup.wind,
+          wetTurf,
+          t,
+          targets,
+          hitTargets,
+          t,
+          0
         );
         if (stepEvents.length > 0) {
           allEvents.push(...stepEvents);
@@ -1368,6 +2691,8 @@ export class GameController {
           obstacleTilts: simObstacles.map((c) => ({
             tiltX: c.tiltX,
             tiltZ: c.tiltZ,
+            x: c.x,
+            z: c.z,
           })),
         });
       }
@@ -1396,6 +2721,7 @@ export class GameController {
     const reboundsCount = allEvents.filter(
       (ev) =>
         ev.type === 'card_hit' ||
+        ev.type === 'teammate_pass' ||
         ev.type === 'rail_hit' ||
         ev.type === 'post_hit' ||
         ev.type === 'blocker_hit'
@@ -1417,6 +2743,874 @@ export class GameController {
       shotSetup: setup,
       reboundsCount,
     };
+  }
+
+  // =========================================================================
+  // 6V6 FULL MATCH MODE (2x3min halves, 15s shot clock, closest player, 5 pauses)
+  // =========================================================================
+  private buildFullMatchPlayerSpec(
+    team: 'p1' | 'p2',
+    slot: FullMatchPlayerSlot
+  ): PlayerVersionDef {
+    const isBlue = team === 'p1';
+    const isGk = slot.role === 'gk';
+    return {
+      id: `fm_${team}_${slot.id}_${slot.number}`,
+      name: slot.name,
+      number: slot.number,
+      versionLabel: isBlue ? 'Blue XI' : 'Crimson XI',
+      teamLabel: isBlue ? 'BLUE XI' : 'CRIMSON XI',
+      primaryColor: isBlue
+        ? isGk
+          ? '#0F172A'
+          : '#1D4ED8'
+        : isGk
+        ? '#7F1D1D'
+        : '#DC2626',
+      secondaryColor: isBlue
+        ? isGk
+          ? '#1E3A8A'
+          : '#1E40AF'
+        : isGk
+        ? '#450A0A'
+        : '#991B1B',
+      accentColor: isBlue
+        ? isGk
+          ? '#38BDF8'
+          : '#93C5FD'
+        : isGk
+        ? '#FCD34D'
+        : '#FCA5A5',
+      badgeText: isGk ? 'GK' : isBlue ? 'P1' : 'P2',
+      pattern: isGk ? 'stripes' : 'classic',
+    };
+  }
+
+  private buildFullMatchObstacleDefs(fm: FullMatchState): ObstacleCardDef[] {
+    const defs: ObstacleCardDef[] = [];
+    const addTeam = (team: 'p1' | 'p2', starters: FullMatchPlayerSlot[]) => {
+      for (const s of starters) {
+        if (s.id === fm.activeKickerId) continue;
+        defs.push({
+          id: s.id,
+          x: s.x,
+          z: s.z,
+          angleDeg: team === 'p1' ? 0 : 180,
+          number: s.number,
+          name: s.name,
+          role: s.role === 'gk' ? 'keeper' : 'defender',
+          teamColor: team === 'p1' ? 'blue' : 'red',
+        });
+      }
+    };
+    addTeam('p1', fm.team1.starters);
+    addTeam('p2', fm.team2.starters);
+    return defs;
+  }
+
+  private findClosestFullMatchPlayer(
+    fm: FullMatchState,
+    ballX: number,
+    ballZ: number,
+    preferTeam?: 'p1' | 'p2',
+    forceTeam?: 'p1' | 'p2'
+  ): { team: 'p1' | 'p2'; slot: FullMatchPlayerSlot; dist: number } {
+    const bestForTeam = (team: 'p1' | 'p2') => {
+      const starters = team === 'p1' ? fm.team1.starters : fm.team2.starters;
+      let best = starters[0];
+      let bestDist = Infinity;
+      for (const s of starters) {
+        const d = Math.hypot(s.x - ballX, s.z - ballZ);
+        if (d < bestDist) {
+          bestDist = d;
+          best = s;
+        }
+      }
+      return { team, slot: best, dist: bestDist };
+    };
+
+    if (forceTeam) {
+      return bestForTeam(forceTeam);
+    }
+
+    const p1Best = bestForTeam('p1');
+    const p2Best = bestForTeam('p2');
+    const TIE_EPSILON = 0.35;
+
+    if (Math.abs(p1Best.dist - p2Best.dist) <= TIE_EPSILON && preferTeam) {
+      return preferTeam === 'p1' ? p1Best : p2Best;
+    }
+    return p1Best.dist <= p2Best.dist ? p1Best : p2Best;
+  }
+
+  private resolveFullMatchAutoStance(
+    team: 'p1' | 'p2',
+    tacticalMode: FullMatchTacticalMode,
+    nextTurn: 'p1' | 'p2',
+    ballZ: number
+  ): 'attack' | 'defend' {
+    if (tacticalMode === 'attack' || tacticalMode === 'defend') {
+      return tacticalMode;
+    }
+    // Auto mode: switch dynamically based on possession + field territory
+    if (nextTurn === team) return 'attack';
+    if (team === 'p1' && ballZ < -1.8) return 'attack';
+    if (team === 'p2' && ballZ > 1.8) return 'attack';
+    return 'defend';
+  }
+
+  private applyFullMatchOffBallRuns(
+    fm: FullMatchState,
+    ballX: number,
+    ballZ: number,
+    nextTurn: 'p1' | 'p2',
+    nextKickerId: string
+  ) {
+    fm.team1.resolvedStance = this.resolveFullMatchAutoStance(
+      'p1',
+      fm.team1.tacticalMode,
+      nextTurn,
+      ballZ
+    );
+    fm.team2.resolvedStance = this.resolveFullMatchAutoStance(
+      'p2',
+      fm.team2.tacticalMode,
+      nextTurn,
+      ballZ
+    );
+
+    const halfW = PITCH_WIDTH / 2 - 0.75;
+    const halfL = PITCH_LENGTH / 2 - 0.85;
+
+    const moveTeam = (team: 'p1' | 'p2') => {
+      const tState = team === 'p1' ? fm.team1 : fm.team2;
+      const forwardSign = team === 'p1' ? -1 : 1; // p1 attacks -Z, p2 attacks +Z
+      const stancePush = tState.resolvedStance === 'attack' ? 2.6 : -2.1;
+
+      for (const slot of tState.starters) {
+        if (slot.id === nextKickerId) continue;
+
+        if (slot.role === 'gk') {
+          slot.x = Number(
+            THREE.MathUtils.clamp(ballX * 0.34, -1.25, 1.25).toFixed(2)
+          );
+          slot.z = slot.baseZ;
+          continue;
+        }
+
+        const roleScale =
+          slot.role === 'fwd' ? 1.15 : slot.role === 'mid' ? 0.95 : 0.72;
+        const ballFollowZ = (ballZ - slot.baseZ) * 0.24;
+        const randX = (Math.random() - 0.5) * 1.15;
+        const randZ = (Math.random() - 0.5) * 1.05;
+
+        const targetX =
+          slot.baseX + (ballX - slot.baseX) * 0.16 + randX;
+        const targetZ =
+          slot.baseZ +
+          forwardSign * stancePush * roleScale +
+          ballFollowZ +
+          randZ;
+
+        slot.x = Number(
+          THREE.MathUtils.clamp(targetX, -halfW, halfW).toFixed(2)
+        );
+        slot.z = Number(
+          THREE.MathUtils.clamp(targetZ, -halfL + 0.6, halfL - 0.6).toFixed(2)
+        );
+      }
+    };
+
+    moveTeam('p1');
+    moveTeam('p2');
+
+    // Light separation pass so teammates/opponents don't stack on top of each other or the ball
+    const allOutfield = [...fm.team1.starters, ...fm.team2.starters].filter(
+      (s) => s.id !== nextKickerId && s.role !== 'gk'
+    );
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < allOutfield.length; i++) {
+        const a = allOutfield[i];
+        const dbx = a.x - ballX;
+        const dbz = a.z - ballZ;
+        const db = Math.hypot(dbx, dbz);
+        if (db < 0.95 && db > 0.001) {
+          a.x += (dbx / db) * (0.95 - db);
+          a.z += (dbz / db) * (0.95 - db);
+        }
+        for (let j = i + 1; j < allOutfield.length; j++) {
+          const b = allOutfield[j];
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const d = Math.hypot(dx, dz);
+          if (d < 1.05 && d > 0.001) {
+            const push = (1.05 - d) * 0.5;
+            a.x -= (dx / d) * push;
+            a.z -= (dz / d) * push;
+            b.x += (dx / d) * push;
+            b.z += (dz / d) * push;
+          }
+        }
+        a.x = Number(THREE.MathUtils.clamp(a.x, -halfW, halfW).toFixed(2));
+        a.z = Number(
+          THREE.MathUtils.clamp(a.z, -halfL + 0.6, halfL - 0.6).toFixed(2)
+        );
+      }
+    }
+  }
+
+  private placeFullMatchKickerBehindBall(
+    fm: FullMatchState,
+    ballX: number,
+    ballZ: number,
+    prevPositions?: Record<string, { x: number; z: number }>
+  ) {
+    const team = fm.turn;
+    const tState = team === 'p1' ? fm.team1 : fm.team2;
+    const kicker =
+      tState.starters.find((s) => s.id === fm.activeKickerId) ??
+      tState.starters[5];
+    fm.activeKickerId = kicker.id;
+
+    // Stand behind ball along attack direction (p1 attacks -Z -> sits at +Z; p2 attacks +Z -> sits at -Z)
+    const dirToOwn = team === 'p1' ? 1 : -1;
+    const rawZ = ballZ + dirToOwn * 1.06;
+    const sx = Number(
+      THREE.MathUtils.clamp(ballX, -PITCH_WIDTH / 2 + 0.35, PITCH_WIDTH / 2 - 0.35).toFixed(2)
+    );
+    const sz = Number(
+      THREE.MathUtils.clamp(rawZ, -PITCH_LENGTH / 2 - 0.85, PITCH_LENGTH / 2 + 0.85).toFixed(2)
+    );
+
+    kicker.x = sx;
+    kicker.z = sz;
+
+    const worldAngleDeg = team === 'p1' ? 0 : 180;
+    const angleRad = (worldAngleDeg * Math.PI) / 180;
+
+    const defs = this.buildFullMatchObstacleDefs(fm);
+    this.currentLevel = {
+      id: 970,
+      title: fm.opponent === 'cpu' ? '6v6 Match vs CPU' : '6v6 2P Match',
+      subtitle: '2x3 min halves · 15s shot clock · closest player kicks next',
+      category: '6v6 Full Match',
+      parRepositions: 0,
+      ballStart: { x: ballX, z: ballZ },
+      obstacles: defs,
+      sideRails: false,
+      goalBlocker: 'none',
+      hint: 'Pull back on the highlighted player card to aim & kick within 15s!',
+      verifiedShot: { strikerX: sx, strikerZ: sz, angleDeg: worldAngleDeg, power: 0.7 },
+    };
+    this.colliders = this.levelManager.buildCollidersForLevel(this.currentLevel);
+    this.goalBlockers = [];
+
+    this.playerController.loadObstacles(defs, prevPositions);
+    this.playerController.setStrikerAppearance(
+      `fm:${team}:${kicker.id}:${kicker.name}:${kicker.number}:${kicker.role}`,
+      this.buildFullMatchPlayerSpec(team, kicker),
+      team === 'p1' ? 0x3b82f6 : 0xf59e0b
+    );
+    this.playerController.placeStriker(sx, sz, angleRad);
+    this.resetBallToStart();
+
+    if (fm.opponent === 'p2' && this.activeCamPreset === 'default') {
+      this.cameraController.setFullMatchTurnView(team, ballX, ballZ);
+    }
+  }
+
+  startFullMatch(opponent: FullMatchOpponent) {
+    this.clearPendingShootoutTimers();
+    this.testingCustomDraft = null;
+    this.activeCustomLevelData = null;
+
+    const p1Squad = buildFullMatchSquad('p1', 'balanced');
+    const p2Squad = buildFullMatchSquad('p2', 'balanced');
+
+    const fm: FullMatchState = {
+      opponent,
+      half: 1,
+      halfSecondsLeft: FULL_MATCH_HALF_SECONDS,
+      turnSecondsLeft: FULL_MATCH_TURN_SECONDS,
+      turn: 'p1',
+      lastKickerTeam: null,
+      activeKickerId: p1Squad.starters[5].id,
+      pausedByTeam: null,
+      lastGoalTeam: null,
+      winner: null,
+      statusText: `Kickoff! ${p1Squad.starters[5].name} #${p1Squad.starters[5].number} — Aim & Shoot`,
+      phase: 'AIMING',
+      team1: {
+        name: 'Blue XI',
+        score: 0,
+        pausesLeft: FULL_MATCH_MAX_PAUSES,
+        tacticalMode: 'auto',
+        resolvedStance: 'attack',
+        formationId: 'balanced',
+        starters: p1Squad.starters,
+        bench: p1Squad.bench,
+      },
+      team2: {
+        name: opponent === 'cpu' ? 'Crimson CPU' : 'Crimson XI',
+        score: 0,
+        pausesLeft: FULL_MATCH_MAX_PAUSES,
+        tacticalMode: 'auto',
+        resolvedStance: 'defend',
+        formationId: 'balanced',
+        starters: p2Squad.starters,
+        bench: p2Squad.bench,
+      },
+    };
+
+    const closest = this.findClosestFullMatchPlayer(fm, 0, 0, undefined, 'p1');
+    fm.activeKickerId = closest.slot.id;
+    fm.statusText = `${fm.team1.name} Kickoff: ${closest.slot.name} #${closest.slot.number}`;
+
+    this.replayController.stopPlayback();
+    this.replayController.cancelCapture();
+    this.sideRailsGroup.visible = false;
+    this.goalBlockers = [];
+    this.rebuildGoalBlockerVisuals();
+    this.goalTargetRigs = [];
+    this.rebuildGoalTargetVisuals();
+    this.shotController.cancelCharge();
+    this.goalScoredThisAttempt = false;
+    this.settleAfterMissTimer = 0;
+    this.simElapsedTimer = 0;
+    this.crowdExcite = 0;
+    this.whiffMissReason = null;
+    this.whiffTimer = 0;
+    this.confettiMesh.visible = false;
+
+    this.placeFullMatchKickerBehindBall(fm, 0, 0);
+    this.stateManager.startFullMatchState(fm);
+    this.onLevelChange?.(this.currentLevel);
+    this.audioManager.playWhistle();
+    this.rolledWeatherStageKey = 'full_match';
+    if (this.weatherMode === 'dynamic') {
+      this.rollWeatherAndWind(false, true);
+    }
+    this.refreshTrajectoryPreview();
+  }
+
+  setFullMatchTactics(team: 'p1' | 'p2', tacticalMode: FullMatchTacticalMode) {
+    this.stateManager.setFullMatchTactics(team, tacticalMode);
+  }
+
+  pauseFullMatch(team: 'p1' | 'p2') {
+    const snap = this.stateManager.getSnapshot();
+    if (snap.mode !== 'full_match' || !snap.fullMatch) return;
+    if (snap.fullMatch.phase !== 'AIMING') return;
+
+    this.clearPendingShootoutTimers();
+    this.shotController.cancelCharge();
+    this.pointerChargingOnCard = false;
+    this.pointerSlingDrag = false;
+    this.playerController.setSlingVisual(false, 0, 0);
+    this.playerController.setChargingCompression(0);
+    this.cameraController.setEnabled(true);
+
+    if (this.stateManager.pauseFullMatch(team)) {
+      this.audioManager.playWhistle();
+    }
+  }
+
+  resumeFullMatch() {
+    const snap = this.stateManager.getSnapshot();
+    if (snap.mode !== 'full_match' || snap.fullMatch?.phase !== 'PAUSED') return;
+
+    this.stateManager.resumeFullMatch();
+    const updated = this.stateManager.getSnapshot().fullMatch;
+    if (!updated) return;
+
+    const prevVis = this.playerController.getObstacleVisualPositions();
+    this.placeFullMatchKickerBehindBall(
+      updated,
+      this.ballBody.x,
+      this.ballBody.z,
+      prevVis
+    );
+    this.audioManager.playPlaceCard();
+    this.refreshTrajectoryPreview();
+
+    if (updated.opponent === 'cpu' && updated.turn === 'p2') {
+      this.scheduleCpuFullMatchKick();
+    }
+  }
+
+  applyFullMatchFormation(team: 'p1' | 'p2', formationId: FullMatchFormationId) {
+    this.stateManager.applyFullMatchFormation(team, formationId);
+    const updated = this.stateManager.getSnapshot().fullMatch;
+    if (!updated) return;
+    const prevVis = this.playerController.getObstacleVisualPositions();
+    this.placeFullMatchKickerBehindBall(
+      updated,
+      this.ballBody.x,
+      this.ballBody.z,
+      prevVis
+    );
+  }
+
+  substituteFullMatchPlayer(
+    team: 'p1' | 'p2',
+    starterId: string,
+    benchId: string
+  ) {
+    this.stateManager.substituteFullMatchPlayer(team, starterId, benchId);
+    const updated = this.stateManager.getSnapshot().fullMatch;
+    if (!updated) return;
+    const prevVis = this.playerController.getObstacleVisualPositions();
+    this.placeFullMatchKickerBehindBall(
+      updated,
+      this.ballBody.x,
+      this.ballBody.z,
+      prevVis
+    );
+  }
+
+  startFullMatchSecondHalf() {
+    const snap = this.stateManager.getSnapshot();
+    if (snap.mode !== 'full_match' || snap.fullMatch?.phase !== 'HALFTIME') {
+      return;
+    }
+
+    this.confettiMesh.visible = false;
+    this.goalScoredThisAttempt = false;
+    this.settleAfterMissTimer = 0;
+    this.simElapsedTimer = 0;
+    this.whiffMissReason = null;
+    this.whiffTimer = 0;
+
+    let updatedFm: FullMatchState | null = null;
+    this.stateManager.patchFullMatch(
+      (fm) => {
+        fm.half = 2;
+        fm.halfSecondsLeft = FULL_MATCH_HALF_SECONDS;
+        fm.turnSecondsLeft = FULL_MATCH_TURN_SECONDS;
+        fm.phase = 'AIMING';
+        fm.turn = 'p2';
+        fm.lastKickerTeam = null;
+        fm.lastGoalTeam = null;
+        fm.team1.starters.forEach((s) => {
+          s.x = s.baseX;
+          s.z = s.baseZ;
+        });
+        fm.team2.starters.forEach((s) => {
+          s.x = s.baseX;
+          s.z = s.baseZ;
+        });
+        fm.team1.resolvedStance =
+          fm.team1.tacticalMode === 'auto' ? 'defend' : fm.team1.tacticalMode;
+        fm.team2.resolvedStance =
+          fm.team2.tacticalMode === 'auto' ? 'attack' : fm.team2.tacticalMode;
+
+        const closest = this.findClosestFullMatchPlayer(fm, 0, 0, undefined, 'p2');
+        fm.activeKickerId = closest.slot.id;
+        fm.statusText = `2nd Half Kickoff: ${fm.team2.name} · ${closest.slot.name} #${closest.slot.number}`;
+        updatedFm = fm;
+      },
+      {
+        nextState: 'AIMING',
+        strikerAngleDeg: 180,
+        chargePower: 0.68,
+        loftRatio: 0,
+        outcomeReason: '',
+      }
+    );
+
+    if (updatedFm) {
+      this.placeFullMatchKickerBehindBall(updatedFm, 0, 0);
+      this.audioManager.playWhistle();
+      this.refreshTrajectoryPreview();
+      if ((updatedFm as FullMatchState).opponent === 'cpu') {
+        this.scheduleCpuFullMatchKick();
+      }
+    }
+  }
+
+  startTiebreakerShootoutFromFullMatch() {
+    const fm = this.stateManager.getSnapshot().fullMatch;
+    const opp: ShootoutOpponent = fm?.opponent === 'p2' ? 'p2' : 'cpu';
+    this.startShootout(opp);
+  }
+
+  private handleFullMatchHalfEnd() {
+    this.clearPendingShootoutTimers();
+    this.shotController.cancelCharge();
+    this.pointerChargingOnCard = false;
+    this.pointerSlingDrag = false;
+    this.playerController.setSlingVisual(false, 0, 0);
+    this.cameraController.setEnabled(true);
+    this.audioManager.playWhistle();
+
+    this.stateManager.patchFullMatch(
+      (fm) => {
+        fm.halfSecondsLeft = 0;
+        if (fm.half === 1) {
+          fm.phase = 'HALFTIME';
+          fm.statusText = `Halftime: ${fm.team1.name} ${fm.team1.score} - ${fm.team2.score} ${fm.team2.name}`;
+        } else {
+          fm.phase = 'MATCH_OVER';
+          fm.winner =
+            fm.team1.score > fm.team2.score
+              ? 'p1'
+              : fm.team2.score > fm.team1.score
+              ? 'p2'
+              : 'draw';
+          fm.statusText =
+            fm.winner === 'draw'
+              ? `Full-Time Draw (${fm.team1.score}-${fm.team2.score}) — Ready for Shootout!`
+              : fm.winner === 'p1'
+              ? `Full-Time: ${fm.team1.name} Wins ${fm.team1.score}-${fm.team2.score}!`
+              : `Full-Time: ${fm.team2.name} Wins ${fm.team2.score}-${fm.team1.score}!`;
+        }
+      },
+      { nextState: 'AIMING' }
+    );
+  }
+
+  private handleFullMatchShotClockExpired() {
+    const snap = this.stateManager.getSnapshot();
+    const fm = snap.fullMatch;
+    if (!fm || fm.phase !== 'AIMING') return;
+
+    this.clearPendingShootoutTimers();
+    this.shotController.cancelCharge();
+    this.pointerChargingOnCard = false;
+    this.pointerSlingDrag = false;
+    this.playerController.setSlingVisual(false, 0, 0);
+    this.playerController.setChargingCompression(0);
+    this.cameraController.setEnabled(true);
+    this.audioManager.playWhistle();
+    this.showBonusToast('15s Shot Clock! Turnover');
+
+    const prevVis = this.playerController.getObstacleVisualPositions();
+    const st = this.playerController.getStrikerTransform();
+    const prevKickerId = fm.activeKickerId;
+    if (st.visible) {
+      prevVis[prevKickerId] = { x: st.x, z: st.z };
+    }
+
+    const bx = this.ballBody.x;
+    const bz = this.ballBody.z;
+    const nextTeam: 'p1' | 'p2' = fm.turn === 'p1' ? 'p2' : 'p1';
+
+    let nextFm: FullMatchState | null = null;
+    this.stateManager.patchFullMatch(
+      (draft) => {
+        const nextChoice = this.findClosestFullMatchPlayer(
+          draft,
+          bx,
+          bz,
+          nextTeam,
+          nextTeam
+        );
+        draft.lastKickerTeam = draft.turn;
+        draft.turn = nextTeam;
+        draft.activeKickerId = nextChoice.slot.id;
+        draft.turnSecondsLeft = FULL_MATCH_TURN_SECONDS;
+        this.applyFullMatchOffBallRuns(draft, bx, bz, nextTeam, nextChoice.slot.id);
+        const tObj = nextTeam === 'p1' ? draft.team1 : draft.team2;
+        draft.statusText = `Turnover! ${tObj.name}: ${nextChoice.slot.name} #${nextChoice.slot.number} on the ball`;
+        nextFm = draft;
+      },
+      {
+        nextState: 'AIMING',
+        strikerAngleDeg: nextTeam === 'p1' ? 0 : 180,
+        chargePower: 0.68,
+        loftRatio: 0,
+      }
+    );
+
+    if (nextFm) {
+      this.placeFullMatchKickerBehindBall(nextFm, bx, bz, prevVis);
+      this.refreshTrajectoryPreview();
+      if (
+        (nextFm as FullMatchState).opponent === 'cpu' &&
+        (nextFm as FullMatchState).turn === 'p2'
+      ) {
+        this.scheduleCpuFullMatchKick();
+      }
+    }
+  }
+
+  private handleFullMatchGoalScored(scoredGoalSide: 'north' | 'south') {
+    const snap = this.stateManager.getSnapshot();
+    const fm = snap.fullMatch;
+    if (!fm) return;
+
+    this.clearPendingShootoutTimers();
+    this.lastGoalSide = scoredGoalSide;
+    const scoringTeam: 'p1' | 'p2' = scoredGoalSide === 'north' ? 'p1' : 'p2';
+    const concedingTeam: 'p1' | 'p2' = scoringTeam === 'p1' ? 'p2' : 'p1';
+
+    this.stateManager.patchFullMatch(
+      (draft) => {
+        if (scoringTeam === 'p1') draft.team1.score += 1;
+        else draft.team2.score += 1;
+        draft.lastGoalTeam = scoringTeam;
+        draft.phase = 'GOAL_CELEBRATION';
+        const scorerName =
+          scoringTeam === 'p1' ? draft.team1.name : draft.team2.name;
+        draft.statusText = `GOAL! ${scorerName} scores! Resetting to center kickoff...`;
+      },
+      { nextState: 'GOAL' }
+    );
+
+    this.fullMatchAdvanceTimeout = window.setTimeout(() => {
+      if (this.disposed) return;
+      const latest = this.stateManager.getSnapshot().fullMatch;
+      if (!latest) return;
+
+      this.confettiMesh.visible = false;
+      this.goalScoredThisAttempt = false;
+      this.settleAfterMissTimer = 0;
+      this.simElapsedTimer = 0;
+      this.whiffMissReason = null;
+      this.whiffTimer = 0;
+
+      if (latest.halfSecondsLeft <= 0) {
+        this.handleFullMatchHalfEnd();
+        return;
+      }
+
+      let resetFm: FullMatchState | null = null;
+      this.stateManager.patchFullMatch(
+        (draft) => {
+          // Reset all 12 players back to initial kickoff formation positions
+          draft.team1.starters.forEach((s) => {
+            s.x = s.baseX;
+            s.z = s.baseZ;
+          });
+          draft.team2.starters.forEach((s) => {
+            s.x = s.baseX;
+            s.z = s.baseZ;
+          });
+
+          const closest = this.findClosestFullMatchPlayer(
+            draft,
+            0,
+            0,
+            concedingTeam,
+            concedingTeam
+          );
+          draft.turn = concedingTeam;
+          draft.lastKickerTeam = scoringTeam;
+          draft.activeKickerId = closest.slot.id;
+          draft.turnSecondsLeft = FULL_MATCH_TURN_SECONDS;
+          draft.phase = 'AIMING';
+          draft.team1.resolvedStance =
+            draft.team1.tacticalMode === 'auto'
+              ? concedingTeam === 'p1'
+                ? 'attack'
+                : 'defend'
+              : draft.team1.tacticalMode;
+          draft.team2.resolvedStance =
+            draft.team2.tacticalMode === 'auto'
+              ? concedingTeam === 'p2'
+                ? 'attack'
+                : 'defend'
+              : draft.team2.tacticalMode;
+
+          const kickTeam =
+            concedingTeam === 'p1' ? draft.team1 : draft.team2;
+          draft.statusText = `${kickTeam.name} Kickoff: ${closest.slot.name} #${closest.slot.number}`;
+          resetFm = draft;
+        },
+        {
+          nextState: 'AIMING',
+          strikerAngleDeg: concedingTeam === 'p1' ? 0 : 180,
+          chargePower: 0.68,
+          loftRatio: 0,
+          outcomeReason: '',
+        }
+      );
+
+      if (resetFm) {
+        this.placeFullMatchKickerBehindBall(resetFm, 0, 0);
+        this.audioManager.playWhistle();
+        this.refreshTrajectoryPreview();
+        if (
+          (resetFm as FullMatchState).opponent === 'cpu' &&
+          (resetFm as FullMatchState).turn === 'p2'
+        ) {
+          this.scheduleCpuFullMatchKick();
+        }
+      }
+    }, 1650);
+  }
+
+  private handleFullMatchBallSettled(reason?: string) {
+    const snap = this.stateManager.getSnapshot();
+    const fm = snap.fullMatch;
+    if (!fm || fm.phase !== 'SHOOTING') return;
+
+    if (fm.halfSecondsLeft <= 0) {
+      this.handleFullMatchHalfEnd();
+      return;
+    }
+
+    const prevVis = this.playerController.getObstacleVisualPositions();
+    const st = this.playerController.getStrikerTransform();
+    if (st.visible) {
+      prevVis[fm.activeKickerId] = { x: st.x, z: st.z };
+    }
+
+    // Clamp ball cleanly in-bounds if it crossed sideline or endline
+    const bx = Number(
+      THREE.MathUtils.clamp(
+        this.ballBody.x,
+        -PITCH_WIDTH / 2 + 0.55,
+        PITCH_WIDTH / 2 - 0.55
+      ).toFixed(2)
+    );
+    const bz = Number(
+      THREE.MathUtils.clamp(
+        this.ballBody.z,
+        -PITCH_LENGTH / 2 + 0.85,
+        PITCH_LENGTH / 2 - 0.85
+      ).toFixed(2)
+    );
+
+    const lastTeam = fm.turn;
+    const opponentTeam: 'p1' | 'p2' = lastTeam === 'p1' ? 'p2' : 'p1';
+
+    let nextFm: FullMatchState | null = null;
+    this.stateManager.patchFullMatch(
+      (draft) => {
+        // Sync any collider deflections back into player coordinates
+        for (const c of this.colliders) {
+          const p1Slot = draft.team1.starters.find((s) => s.id === c.id);
+          if (p1Slot) {
+            p1Slot.x = c.x;
+            p1Slot.z = c.z;
+          } else {
+            const p2Slot = draft.team2.starters.find((s) => s.id === c.id);
+            if (p2Slot) {
+              p2Slot.x = c.x;
+              p2Slot.z = c.z;
+            }
+          }
+        }
+        const prevSlot =
+          lastTeam === 'p1'
+            ? draft.team1.starters.find((s) => s.id === draft.activeKickerId)
+            : draft.team2.starters.find((s) => s.id === draft.activeKickerId);
+        if (prevSlot && st.visible) {
+          prevSlot.x = st.x;
+          prevSlot.z = st.z;
+        }
+
+        // Closest player wins next kick; ties within 0.35m favor opponent team!
+        const winner = this.findClosestFullMatchPlayer(
+          draft,
+          bx,
+          bz,
+          opponentTeam
+        );
+
+        draft.lastKickerTeam = lastTeam;
+        draft.turn = winner.team;
+        draft.activeKickerId = winner.slot.id;
+        draft.turnSecondsLeft = FULL_MATCH_TURN_SECONDS;
+        draft.phase = 'AIMING';
+
+        this.applyFullMatchOffBallRuns(
+          draft,
+          bx,
+          bz,
+          winner.team,
+          winner.slot.id
+        );
+
+        const winTeamObj = winner.team === 'p1' ? draft.team1 : draft.team2;
+        const oobPrefix = reason && /out|side|line/i.test(reason) ? 'Ball in-bounds · ' : '';
+        draft.statusText = `${oobPrefix}${winTeamObj.name}: ${winner.slot.name} #${winner.slot.number} closest to ball`;
+        nextFm = draft;
+      },
+      {
+        nextState: 'AIMING',
+        strikerAngleDeg: undefined,
+        chargePower: 0.68,
+        loftRatio: 0,
+        outcomeReason: '',
+      }
+    );
+
+    if (nextFm) {
+      const updatedTurn = (nextFm as FullMatchState).turn;
+      this.stateManager.setAngleDeg(updatedTurn === 'p1' ? 0 : 180);
+      this.placeFullMatchKickerBehindBall(nextFm, bx, bz, prevVis);
+      this.refreshTrajectoryPreview();
+      if (
+        (nextFm as FullMatchState).opponent === 'cpu' &&
+        updatedTurn === 'p2'
+      ) {
+        this.scheduleCpuFullMatchKick();
+      }
+    }
+  }
+
+  private scheduleCpuFullMatchKick() {
+    this.clearPendingShootoutTimers();
+    const snap = this.stateManager.getSnapshot();
+    const fm = snap.fullMatch;
+    if (!fm || fm.phase !== 'AIMING' || fm.turn !== 'p2') return;
+
+    const bx = this.ballBody.x;
+    const bz = this.ballBody.z;
+    const southGoalZ = PITCH_LENGTH / 2;
+
+    // Pick open corner away from Team 1 GK or open forward lane
+    const p1Gk = fm.team1.starters[0];
+    const preferRight = (p1Gk?.x ?? 0) < 0;
+    const targetGoalX =
+      (preferRight ? 1 : -1) * (0.65 + Math.random() * 0.72) +
+      (Math.random() - 0.5) * 0.4;
+    const distToGoal = Math.hypot(targetGoalX - bx, southGoalZ - bz);
+
+    const toGoalRad = Math.atan2(-(targetGoalX - bx), -(southGoalZ - bz));
+    const jitterRad = ((Math.random() - 0.5) * 14 * Math.PI) / 180;
+    const finalAngleRad = toGoalRad + jitterRad;
+    const worldDeg = Math.round((finalAngleRad * 180) / Math.PI);
+
+    const shotDist = distToGoal > 7.5 ? 1.15 : 0.78;
+    const sx = THREE.MathUtils.clamp(
+      bx + Math.sin(finalAngleRad) * shotDist,
+      -PITCH_WIDTH / 2 + 0.3,
+      PITCH_WIDTH / 2 - 0.3
+    );
+    const sz = THREE.MathUtils.clamp(
+      bz + Math.cos(finalAngleRad) * shotDist,
+      -PITCH_LENGTH / 2 - 0.85,
+      PITCH_LENGTH / 2 + 0.85
+    );
+    const power = Number(
+      THREE.MathUtils.clamp(0.42 + distToGoal * 0.032 + Math.random() * 0.12, 0.45, 0.92).toFixed(2)
+    );
+
+    this.cpuTurnTimeout = window.setTimeout(() => {
+      if (this.disposed) return;
+      const check = this.stateManager.getSnapshot();
+      if (check.mode !== 'full_match' || check.fullMatch?.phase !== 'AIMING' || check.fullMatch.turn !== 'p2') {
+        return;
+      }
+
+      this.playerController.placeStriker(sx, sz, finalAngleRad);
+      this.stateManager.setAngleDeg(worldDeg);
+      this.stateManager.setLoftRatio(computeLoftRatioFromDistance(shotDist));
+      this.refreshTrajectoryPreview();
+
+      this.beginChargeShot();
+      this.stateManager.updateChargePower(power);
+      this.playerController.setChargingCompression(power);
+      this.cpuTurnTimeout = window.setTimeout(() => {
+        if (this.disposed) return;
+        const latest = this.stateManager.getSnapshot();
+        if (latest.fullMatch?.phase !== 'AIMING' && latest.state !== 'CHARGING') return;
+        this.releaseChargeShot();
+      }, 420);
+    }, 680);
   }
 
   // --- Interactive Map Designer Methods ---
@@ -1554,6 +3748,17 @@ export class GameController {
             role: 'keeper',
             teamColor: 'slate',
           }
+        : tool === 'teammate'
+        ? {
+            id,
+            x,
+            z,
+            angleDeg: 0,
+            number: 14,
+            name: 'KAITO',
+            role: 'teammate',
+            teamColor: 'teal',
+          }
         : tool === 'board'
         ? {
             id,
@@ -1599,6 +3804,12 @@ export class GameController {
       },
       900
     );
+    if (draft.enableGoalTargets) {
+      lvl.goalTargets = [
+        { id: 'ed_gt1', x: -1.0, y: 0.65, radius: 0.35, bonusPoints: 200 },
+        { id: 'ed_gt2', x: 1.0, y: 0.65, radius: 0.35, bonusPoints: 200 },
+      ];
+    }
     this.currentLevel = lvl;
     this.colliders = this.levelManager.buildCollidersForLevel(lvl);
     this.goalBlockers = this.levelManager.buildGoalBlockersForLevel(lvl);
@@ -1607,6 +3818,7 @@ export class GameController {
     this.playerController.hideStriker();
     this.sideRailsGroup.visible = lvl.sideRails;
     this.rebuildGoalBlockerVisuals();
+    this.rebuildGoalTargetVisuals();
     this.trajectoryDotsMesh.count = 0;
     this.reboundRingsMesh.count = 0;
 
@@ -1667,6 +3879,7 @@ export class GameController {
   }
 
   setCameraPreset(preset: CameraViewPreset) {
+    this.activeCamPreset = preset;
     this.cameraController.setPreset(preset, this.currentLevel?.ballStart);
   }
 
@@ -1688,6 +3901,7 @@ export class GameController {
     const source = previewPose ?? (t.visible ? t : null);
     if (
       !source ||
+      (snap.mode === 'full_match' && snap.fullMatch?.phase !== 'AIMING') ||
       (snap.state !== 'AIMING' &&
         snap.state !== 'CHARGING' &&
         snap.state !== 'PLACING')
@@ -1705,8 +3919,14 @@ export class GameController {
       snap.chargePower,
       this.colliders,
       this.currentLevel.sideRails,
-      snap.mode === 'practice' ? 3.2 : 0.45,
-      this.goalBlockers
+      snap.mode === 'practice' ? 5.5 : 0.45,
+      this.goalBlockers,
+      this.currentWind,
+      this.isWetWeather(this.activeWeather),
+      snap.shotTechnique,
+      this.currentLevel.goalTargets ?? [],
+      this.motionElapsed,
+      this.getActiveKeeperDiveSpeed(snap)
     );
 
     if (res.outcome === 'whiff') {
@@ -1727,20 +3947,22 @@ export class GameController {
       dotMat.color.setHex(colorHex);
 
       const totalPts = res.points.length;
-      const maxDots = Math.min(80, totalPts);
-      const stride = Math.max(1, Math.floor(totalPts / Math.max(1, maxDots)));
-      let count = 0;
-      for (let i = 1; i < totalPts && count < 80; i += stride) {
-        const pt = res.points[i];
+      const availablePts = Math.max(0, totalPts - 1);
+      const maxDots = Math.min(120, availablePts);
+      for (let k = 0; k < maxDots; k++) {
+        const idx =
+          maxDots <= 1 || availablePts <= maxDots
+            ? 1 + k
+            : 1 + Math.round((k / (maxDots - 1)) * (availablePts - 1));
+        const pt = res.points[Math.min(totalPts - 1, idx)];
         _dummy.position.set(pt.x, MAT_TOP_Y + pt.y, pt.z);
         _dummy.rotation.set(0, 0, 0);
-        const s = 1 - (count / 80) * 0.35;
+        const s = 1 - (k / Math.max(1, maxDots)) * 0.35;
         _dummy.scale.set(s, s, s);
         _dummy.updateMatrix();
-        this.trajectoryDotsMesh.setMatrixAt(count, _dummy.matrix);
-        count++;
+        this.trajectoryDotsMesh.setMatrixAt(k, _dummy.matrix);
       }
-      this.trajectoryDotsMesh.count = count;
+      this.trajectoryDotsMesh.count = maxDots;
       this.trajectoryDotsMesh.instanceMatrix.needsUpdate = true;
 
       const rebCount = Math.min(8, res.rebounds.length);
@@ -1817,6 +4039,8 @@ export class GameController {
         obstacleTilts: this.colliders.map((c) => ({
           tiltX: c.tiltX,
           tiltZ: c.tiltZ,
+          x: c.x,
+          z: c.z,
         })),
       },
       events
@@ -1859,6 +4083,24 @@ export class GameController {
     const elapsed = this.clock.getElapsedTime();
     const snap: GameSnapshot = this.stateManager.getSnapshot();
 
+    // Update 3D stadium wind flags & weather particle effects every frame
+    const weatherFx = this.weatherController.update(
+      dt,
+      elapsed,
+      this.currentWind,
+      this.activeWeather
+    );
+    if (weatherFx.flashTriggered) {
+      this.audioManager.playThunderRumble();
+    }
+    if (
+      Math.abs(weatherFx.lightning - this.currentLightningFlash) > 0.015
+    ) {
+      this.currentLightningFlash = weatherFx.lightning;
+      this.applyLightingValues(this.currentLightingLevel);
+    }
+    this.stadiumRig.updateWindFlags(elapsed, this.currentWind);
+
     // --- REPLAY PLAYBACK BRANCH ---
     if (snap.state === 'REPLAY') {
       const sample = this.replayController.stepAndSample(dt);
@@ -1882,6 +4124,12 @@ export class GameController {
           f.strikerLunge,
           f.obstacleTilts
         );
+        this.trailSampleAccum += dt * (this.replayController.getSpeed() || 0.5);
+        if (this.trailSampleAccum >= 0.018 && !this.replayController.isPaused()) {
+          this.trailSampleAccum = 0;
+          const tint = f.ballY > BALL_RADIUS + 0.16 ? 0x34d399 : 0x38bdf8;
+          this.pushBallTrailSample(f.ballX, f.ballY, f.ballZ, tint);
+        }
         this.goalRig.netGroup.position.z =
           Math.sin(f.t * 32) * 0.08 * f.netShake;
         this.stateManager.setReplayProgress(sample.progress);
@@ -1907,8 +4155,59 @@ export class GameController {
       return;
     }
 
+    // Smooth Wind Gust Interpolation when manually updated (wind remains locked within each stage)
+    const windShiftAllowed =
+      snap.state === 'PLACING' || snap.state === 'AIMING';
+    if (windShiftAllowed) {
+      const prevDist = Math.hypot(
+        this.currentWind.x - this.targetWind.x,
+        this.currentWind.z - this.targetWind.z
+      );
+      if (prevDist > 0.01) {
+        this.currentWind.x = THREE.MathUtils.damp(
+          this.currentWind.x,
+          this.targetWind.x,
+          2.8,
+          dt
+        );
+        this.currentWind.z = THREE.MathUtils.damp(
+          this.currentWind.z,
+          this.targetWind.z,
+          2.8,
+          dt
+        );
+        this.currentWind.gustStrength = THREE.MathUtils.damp(
+          this.currentWind.gustStrength,
+          this.targetWind.gustStrength,
+          2.8,
+          dt
+        );
+        const updated = this.buildWindState(
+          this.currentWind.x,
+          this.currentWind.z,
+          this.currentWind.gustStrength,
+          this.targetWind.gustPhase
+        );
+        this.currentWind = updated;
+        this.windHudSyncTimer += dt;
+        if (this.windHudSyncTimer >= 0.16) {
+          this.windHudSyncTimer = 0;
+          this.stateManager.setAtmosphereState(
+            this.weatherMode,
+            this.activeWeather,
+            this.currentWind
+          );
+          this.refreshTrajectoryPreview();
+        }
+      }
+    }
+
     // --- STANDARD GAMEPLAY & EDITOR BRANCH ---
-    if (snap.state === 'CHARGING' && this.shotController.isCharging()) {
+    if (
+      snap.state === 'CHARGING' &&
+      this.shotController.isCharging() &&
+      !this.pointerSlingDrag
+    ) {
       const power = this.shotController.stepCharge(dt);
       this.stateManager.updateChargePower(power);
       this.playerController.setChargingCompression(power);
@@ -1917,7 +4216,66 @@ export class GameController {
       }
     }
 
-    const showZone = snap.state === 'PLACING' || snap.state === 'AIMING';
+    // 6v6 Full Match Shot Clock (15s) & Half Clock (03:00)
+    if (snap.mode === 'full_match' && snap.fullMatch) {
+      const fm = snap.fullMatch;
+      if (fm.phase === 'AIMING') {
+        const nextHalf = fm.halfSecondsLeft - dt;
+        const nextTurn = fm.turnSecondsLeft - dt;
+        this.stateManager.updateFullMatchTimers(nextHalf, nextTurn);
+        if (nextHalf <= 0) {
+          this.handleFullMatchHalfEnd();
+          return;
+        }
+        if (nextTurn <= 0) {
+          this.handleFullMatchShotClockExpired();
+          return;
+        }
+      } else if (fm.phase === 'SHOOTING') {
+        this.stateManager.updateFullMatchTimers(
+          fm.halfSecondsLeft - dt,
+          fm.turnSecondsLeft
+        );
+      }
+    }
+
+    // Patrol moving defenders & keepers smoothly before the kick
+    if (
+      snap.state === 'PLACING' ||
+      snap.state === 'AIMING' ||
+      snap.state === 'CHARGING'
+    ) {
+      this.motionElapsed += dt;
+      for (let i = 0; i < this.colliders.length; i++) {
+        const c = this.colliders[i];
+        if (c.motion) {
+          const phase = c.motion.phase ?? 0;
+          c.x = Math.max(
+            -4.5,
+            Math.min(
+              4.5,
+              c.baseX + Math.sin(this.motionElapsed * c.motion.speed + phase) * c.motion.range
+            )
+          );
+        }
+      }
+    }
+
+    // Subtle rotation pulse on 3D bonus goal target rings
+    for (let i = 0; i < this.goalTargetRigs.length; i++) {
+      this.goalTargetRigs[i].outerRing.rotation.z = elapsed * 1.15 + i * 0.9;
+    }
+
+    const showZone =
+      (snap.state === 'PLACING' || snap.state === 'AIMING') &&
+      snap.mode !== 'full_match' &&
+      !(snap.mode === 'shootout' && snap.shootout?.phase !== 'STRIKER_AIM') &&
+      !(
+        snap.mode === 'shootout' &&
+        snap.shootout?.opponent === 'cpu' &&
+        snap.shootout?.turn === 'p2'
+      ) &&
+      !(snap.mode === 'cup' && snap.cup?.phase !== 'STRIKER_AIM');
     const zoneMat = this.placementZoneRing.material as THREE.MeshBasicMaterial;
     zoneMat.opacity = THREE.MathUtils.damp(
       zoneMat.opacity,
@@ -1942,8 +4300,16 @@ export class GameController {
         this.whiffTimer = 0;
         this.audioManager.playMissCue();
         this.finalizeReplayCapture('miss', reason);
-        this.stateManager.markShotMissed(reason);
-        this.prepareRetryShot();
+        if (snap.mode === 'full_match') {
+          this.handleFullMatchBallSettled(reason);
+        } else if (snap.mode === 'shootout') {
+          this.handleShootoutOutcome(false, reason);
+        } else if (snap.mode === 'cup') {
+          this.handleCupOutcome(false, reason);
+        } else {
+          this.stateManager.markShotMissed(reason);
+          this.prepareRetryShot();
+        }
       }
     } else if (snap.state === 'SIMULATING' || snap.state === 'GOAL') {
       const res = this.physicsEngine.stepFrame(
@@ -1952,7 +4318,13 @@ export class GameController {
         dt,
         this.currentLevel.sideRails,
         this.goalScoredThisAttempt,
-        this.goalBlockers
+        this.goalBlockers,
+        this.currentWind,
+        this.isWetWeather(this.activeWeather),
+        this.currentLevel.goalTargets ?? [],
+        this.shotMotionStart,
+        this.getActiveKeeperDiveSpeed(snap),
+        snap.mode === 'full_match'
       );
 
       for (let i = 0; i < res.events.length; i++) {
@@ -1965,6 +4337,38 @@ export class GameController {
           this.audioManager.playObstacleHit(ev.speed);
         } else if (ev.type === 'post_hit') {
           this.audioManager.playPostClang(ev.speed);
+        } else if (ev.type === 'teammate_pass') {
+          this.audioManager.playTeammatePass();
+          this.shotWallPasses += 1;
+          this.showBonusToast('1-2 WALL-PASS! +150');
+        } else if (ev.type === 'target_hit') {
+          this.audioManager.playTargetHit();
+          this.shotTargetsHit += 1;
+          const rig = this.goalTargetRigs.find((r) => r.targetId === ev.obstacleId);
+          rig?.setHit(true);
+          this.showBonusToast(`TARGET RING HIT! +${ev.bonusPoints ?? 250}`);
+        }
+      }
+
+      const speedSq =
+        this.ballBody.vx * this.ballBody.vx +
+        this.ballBody.vz * this.ballBody.vz;
+      if (speedSq > 1.2) {
+        this.trailSampleAccum += dt;
+        if (this.trailSampleAccum >= 0.024) {
+          this.trailSampleAccum = 0;
+          const tint =
+            this.ballBody.y > BALL_RADIUS + 0.16
+              ? 0x34d399
+              : Math.abs(this.ballBody.spinY) > 1.9
+              ? 0xfbbf24
+              : 0x38bdf8;
+          this.pushBallTrailSample(
+            this.ballBody.x,
+            this.ballBody.y,
+            this.ballBody.z,
+            tint
+          );
         }
       }
 
@@ -1974,47 +4378,113 @@ export class GameController {
         this.goalScoredThisAttempt = true;
         this.netShake = 1.0;
         this.crowdExcite = 1.0;
+        const goalSide = res.scoredGoalSide ?? 'north';
+        this.lastGoalSide = goalSide;
         this.audioManager.playGoalFanfare();
-        this.spawnGoalConfetti(this.ballBody.x, TARGET_GOAL_Z - 0.5);
-        this.stateManager.markGoal();
+        this.spawnGoalConfetti(
+          this.ballBody.x,
+          goalSide === 'north' ? TARGET_GOAL_Z - 0.5 : PITCH_LENGTH / 2 + 0.5
+        );
 
-        if (snap.mode === 'challenge' && !this.currentLevel.isCustom) {
-          const updatedSave = this.storageManager.recordLevelWin(
-            this.currentLevel.id,
-            snap.repositionsUsed,
-            this.levelManager.getLevelCount()
+        if (this.shotTargetsHit > 0 || this.shotWallPasses > 0) {
+          const metricSave = this.storageManager.recordBonusMetrics(
+            this.shotTargetsHit,
+            this.shotWallPasses
           );
-          this.onSaveDataChange?.(updatedSave);
+          this.onSaveDataChange?.(metricSave);
         }
 
-        window.setTimeout(() => {
-          if (!this.disposed && this.stateManager.getSnapshot().state === 'GOAL') {
-            this.finalizeReplayCapture('goal', 'GOAL!');
-            this.stateManager.markComplete();
+        if (snap.mode === 'full_match') {
+          this.finalizeReplayCapture('goal', 'GOAL!');
+          this.handleFullMatchGoalScored(goalSide);
+        } else if (snap.mode === 'shootout') {
+          this.finalizeReplayCapture('goal', 'GOAL!');
+          this.handleShootoutOutcome(true, 'Goal scored!');
+        } else if (snap.mode === 'cup') {
+          this.finalizeReplayCapture('goal', 'GOAL!');
+          this.handleCupOutcome(true, 'Goal scored!');
+        } else {
+          this.stateManager.markGoal();
+
+          if (snap.mode === 'challenge' && !this.currentLevel.isCustom) {
+            const updatedSave = this.storageManager.recordLevelWin(
+              this.currentLevel.id,
+              snap.repositionsUsed,
+              this.levelManager.getLevelCount()
+            );
+            this.onSaveDataChange?.(updatedSave);
+          } else if (snap.mode === 'daily') {
+            const dailyScore =
+              1000 +
+              Math.max(0, 3 - snap.repositionsUsed) * 200 +
+              this.shotTargetsHit * 250 +
+              this.shotWallPasses * 150;
+            this.stateManager.setDailyCompletionScore(dailyScore);
+            const updatedSave = this.storageManager.recordDailyResult(
+              this.dailyDateKey || getTodayDateKey(),
+              dailyScore,
+              snap.repositionsUsed,
+              this.shotTargetsHit > 0,
+              this.shotWallPasses > 0
+            );
+            this.onSaveDataChange?.(updatedSave);
           }
-        }, 1450);
+
+          window.setTimeout(() => {
+            if (!this.disposed && this.stateManager.getSnapshot().state === 'GOAL') {
+              this.finalizeReplayCapture('goal', 'GOAL!');
+              this.stateManager.markComplete();
+            }
+          }, 1450);
+        }
       } else if (
         res.outOfBounds &&
         !this.goalScoredThisAttempt &&
         snap.state === 'SIMULATING'
       ) {
         const reason = res.missReason ?? 'Ball went out of bounds.';
-        this.audioManager.playMissCue();
-        this.finalizeReplayCapture('miss', reason);
-        this.stateManager.markShotMissed(reason);
-        this.prepareRetryShot();
-      } else if (
-        !res.isMoving &&
-        !this.goalScoredThisAttempt &&
-        snap.state === 'SIMULATING'
-      ) {
-        this.settleAfterMissTimer += dt;
-        if (this.settleAfterMissTimer >= 0.35) {
-          const reason = 'Shot stopped short of the goal.';
+        if (snap.mode === 'full_match') {
+          this.finalizeReplayCapture('miss', reason);
+          this.handleFullMatchBallSettled(reason);
+        } else {
           this.audioManager.playMissCue();
           this.finalizeReplayCapture('miss', reason);
-          this.stateManager.markShotMissed(reason);
-          this.prepareRetryShot();
+          if (snap.mode === 'shootout') {
+            this.handleShootoutOutcome(false, reason);
+          } else if (snap.mode === 'cup') {
+            this.handleCupOutcome(false, reason);
+          } else {
+            this.stateManager.markShotMissed(reason);
+            this.prepareRetryShot();
+          }
+        }
+      } else if (!this.goalScoredThisAttempt && snap.state === 'SIMULATING') {
+        this.simElapsedTimer += dt;
+        if (!res.isMoving) {
+          this.settleAfterMissTimer += dt;
+        } else {
+          this.settleAfterMissTimer = 0;
+        }
+        if (this.settleAfterMissTimer >= 0.28 || this.simElapsedTimer >= 7.5) {
+          const reason =
+            this.simElapsedTimer >= 7.5
+              ? 'Ball failed to reach the goal.'
+              : 'Shot stopped short of the goal.';
+          if (snap.mode === 'full_match') {
+            this.finalizeReplayCapture('miss', reason);
+            this.handleFullMatchBallSettled(reason);
+          } else {
+            this.audioManager.playMissCue();
+            this.finalizeReplayCapture('miss', reason);
+            if (snap.mode === 'shootout') {
+              this.handleShootoutOutcome(false, reason);
+            } else if (snap.mode === 'cup') {
+              this.handleCupOutcome(false, reason);
+            } else {
+              this.stateManager.markShotMissed(reason);
+              this.prepareRetryShot();
+            }
+          }
         }
       }
     }
@@ -2024,13 +4494,26 @@ export class GameController {
     this.playerController.update(
       dt,
       snap.state === 'AIMING' || snap.state === 'PLACING',
-      this.colliders
+      this.colliders,
+      snap.mode === 'full_match'
     );
 
-    // Goal net ripple & Stadium Crowd Celebration wave
-    this.netShake = THREE.MathUtils.damp(this.netShake, 0, 5.5, dt);
-    this.goalRig.netGroup.position.z =
-      Math.sin(elapsed * 32) * 0.08 * this.netShake;
+    // Directional Goal net ripple & Stadium Crowd Celebration wave
+    this.netShake = THREE.MathUtils.damp(this.netShake, 0, 5.2, dt);
+    const activeGoalRig =
+      this.lastGoalSide === 'south' && this.southGoalRig
+        ? this.southGoalRig
+        : this.goalRig;
+    const idleGoalRig =
+      activeGoalRig === this.goalRig ? this.southGoalRig : this.goalRig;
+    activeGoalRig.netGroup.position.z =
+      Math.sin(elapsed * 32) * 0.085 * this.netShake;
+    activeGoalRig.netGroup.rotation.y =
+      Math.sin(elapsed * 24) * 0.025 * this.netShake * Math.sign(this.ballBody.x || 1);
+    if (idleGoalRig) {
+      idleGoalRig.netGroup.position.z = 0;
+      idleGoalRig.netGroup.rotation.y = 0;
+    }
 
     if (this.crowdExcite > 0.01) {
       this.crowdExcite = THREE.MathUtils.damp(this.crowdExcite, 0, 1.4, dt);
@@ -2083,6 +4566,10 @@ export class GameController {
   };
 
   dispose() {
+    this.clearPendingShootoutTimers();
+    if (this.bonusBannerTimeout !== null) {
+      window.clearTimeout(this.bonusBannerTimeout);
+    }
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
@@ -2093,6 +4580,8 @@ export class GameController {
       dom.removeEventListener('pointermove', this.handlePointerMove);
       dom.removeEventListener('pointerup', this.handlePointerUp);
       dom.removeEventListener('pointercancel', this.handlePointerUp);
+      dom.removeEventListener('pointerleave', this.handlePointerLeave);
+      dom.removeEventListener('contextmenu', this.handleContextMenu);
       dom.removeEventListener('webglcontextlost', this.handleContextLost);
     }
     window.removeEventListener('resize', this.handleResize);
@@ -2100,6 +4589,7 @@ export class GameController {
     this.cameraController?.dispose();
     this.playerController?.dispose();
     this.ballController?.dispose();
+    this.weatherController?.dispose();
     this.matTex?.dispose();
     this.disposables.forEach((d) => d.dispose());
     this.renderer?.dispose();

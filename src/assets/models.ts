@@ -12,12 +12,16 @@ import {
   GOAL_HEIGHT,
   GOAL_WIDTH,
   GoalBlockerPanel,
+  GoalTargetDef,
   JerseyPattern,
   MAT_LENGTH,
+  MAT_TOP_Y,
   MAT_WIDTH,
   PITCH_LENGTH,
   PITCH_WIDTH,
   POST_RADIUS,
+  TARGET_GOAL_Z,
+  WindState,
 } from '../types/game';
 import {
   createAdBoardTexture,
@@ -800,7 +804,13 @@ export interface PaperStadiumRig {
     scale: number;
     phase: number;
   }>;
+  setFloodlights: (
+    intensity: number,
+    colorHex: number,
+    emissiveIntensity: number
+  ) => void;
   updateCelebration: (elapsed: number, exciteAmount: number) => void;
+  updateWindFlags: (elapsed: number, wind: WindState) => void;
 }
 
 /**
@@ -931,6 +941,8 @@ export function createPaperStadium(anisotropy: number): PaperStadiumRig {
     roughness: 0.25,
   });
 
+  const floodLights: THREE.PointLight[] = [];
+
   [
     [-1, -1],
     [1, -1],
@@ -961,6 +973,78 @@ export function createPaperStadium(anisotropy: number): PaperStadiumRig {
     head.position.set(sx * (cornerX - 0.15), 4.55, sz * (cornerZ - 0.15));
     head.lookAt(0, 0, 0);
     group.add(head);
+
+    const pLight = new THREE.PointLight(0xfef3c7, 0.25, 32, 1.25);
+    pLight.position.set(sx * (cornerX - 0.45), 4.45, sz * (cornerZ - 0.45));
+    pLight.castShadow = false;
+    group.add(pLight);
+    floodLights.push(pLight);
+  });
+
+  // 4 Miniature Pitch Corner Wind Flags (indicate live wind gust direction & speed)
+  const flagPivots: Array<{
+    swivel: THREE.Group;
+    pennant: THREE.Mesh;
+    phase: number;
+  }> = [];
+  const poleMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.45,
+    metalness: 0.08,
+  });
+  const flagSockMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.7,
+  });
+  const flagClothMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0x78350f,
+    emissiveIntensity: 0.15,
+    roughness: 0.65,
+    side: THREE.DoubleSide,
+  });
+  const poleGeo = new THREE.CylinderGeometry(0.022, 0.024, 0.56, 8);
+  const sockGeo = new THREE.CylinderGeometry(0.042, 0.05, 0.04, 10);
+  const pennantShape = new THREE.Shape();
+  pennantShape.moveTo(0, 0.09);
+  pennantShape.lineTo(0.32, 0.02);
+  pennantShape.lineTo(0, -0.09);
+  pennantShape.closePath();
+  const pennantGeo = new THREE.ShapeGeometry(pennantShape);
+  // Rotate so length points along +Z and triangle stands vertically in Y
+  pennantGeo.rotateY(-Math.PI / 2);
+
+  [
+    [-1, -1],
+    [1, -1],
+    [-1, 1],
+    [1, 1],
+  ].forEach(([sx, sz], idx) => {
+    const cornerBase = new THREE.Group();
+    cornerBase.position.set(
+      sx * (PITCH_WIDTH / 2 - 0.03),
+      MAT_TOP_Y,
+      sz * (PITCH_LENGTH / 2 - 0.03)
+    );
+
+    const sock = new THREE.Mesh(sockGeo, flagSockMat);
+    sock.position.y = 0.02;
+    cornerBase.add(sock);
+
+    const pole = new THREE.Mesh(poleGeo, poleMat);
+    pole.position.y = 0.28;
+    pole.castShadow = true;
+    cornerBase.add(pole);
+
+    const swivel = new THREE.Group();
+    swivel.position.y = 0.47;
+    const pennant = new THREE.Mesh(pennantGeo, flagClothMat);
+    pennant.castShadow = true;
+    swivel.add(pennant);
+    cornerBase.add(swivel);
+
+    group.add(cornerBase);
+    flagPivots.push({ swivel, pennant, phase: idx * 1.4 });
   });
 
   // Pitch-side Paper Ad Hoardings framing all 4 edges just outside the mat
@@ -1066,10 +1150,109 @@ export function createPaperStadium(anisotropy: number): PaperStadiumRig {
     spectatorsMesh.instanceMatrix.needsUpdate = true;
   };
 
+  const setFloodlights = (
+    intensity: number,
+    colorHex: number,
+    emissiveIntensity: number
+  ) => {
+    lampFaceMat.emissive.setHex(colorHex);
+    lampFaceMat.emissiveIntensity = emissiveIntensity;
+    for (let i = 0; i < floodLights.length; i++) {
+      floodLights[i].color.setHex(colorHex);
+      floodLights[i].intensity = intensity;
+    }
+  };
+
+  const updateWindFlags = (elapsed: number, wind: WindState) => {
+    const mag = Math.hypot(wind.x, wind.z);
+    const hasWind = mag > 0.12;
+    const baseRot = hasWind ? Math.atan2(wind.x, wind.z) : 0;
+    const flutterAmp = hasWind ? Math.min(0.26, 0.05 + mag * 0.035) : 0.025;
+    const flutterFreq = hasWind ? 5.5 + mag * 2.2 : 1.8;
+    const droop = hasWind ? Math.max(0, 0.22 - mag * 0.04) : 0.48;
+
+    for (let i = 0; i < flagPivots.length; i++) {
+      const fp = flagPivots[i];
+      fp.swivel.rotation.y =
+        baseRot + Math.sin(elapsed * flutterFreq + fp.phase) * flutterAmp;
+      fp.pennant.rotation.x =
+        droop + Math.cos(elapsed * (flutterFreq * 0.7) + fp.phase) * (flutterAmp * 0.45);
+    }
+  };
+
   return {
     group,
     spectatorsMesh,
     spectatorBaseTransforms: spectatorSlots,
+    setFloodlights,
     updateCelebration,
+    updateWindFlags,
   };
+}
+
+export interface GoalTargetRig {
+  group: THREE.Group;
+  outerRing: THREE.Mesh;
+  innerDisc: THREE.Mesh;
+  targetId: string;
+  setHit: (hit: boolean) => void;
+}
+
+export function createGoalTargetMesh(target: GoalTargetDef): GoalTargetRig {
+  const group = new THREE.Group();
+  group.position.set(target.x, MAT_TOP_Y + target.y, TARGET_GOAL_Z - 0.1);
+
+  const ringGeo = new THREE.TorusGeometry(target.radius, 0.032, 12, 28);
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.45,
+    roughness: 0.25,
+    metalness: 0.55,
+  });
+  const outerRing = new THREE.Mesh(ringGeo, ringMat);
+  group.add(outerRing);
+
+  const innerGeo = new THREE.CircleGeometry(target.radius * 0.88, 24);
+  const innerMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.28,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const innerDisc = new THREE.Mesh(innerGeo, innerMat);
+  group.add(innerDisc);
+
+  const bullGeo = new THREE.CircleGeometry(target.radius * 0.34, 18);
+  const bullMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const bull = new THREE.Mesh(bullGeo, bullMat);
+  bull.position.z = 0.004;
+  group.add(bull);
+
+  const setHit = (hit: boolean) => {
+    if (hit) {
+      ringMat.color.setHex(0x34d399);
+      ringMat.emissive.setHex(0x10b981);
+      ringMat.emissiveIntensity = 0.9;
+      innerMat.color.setHex(0x34d399);
+      innerMat.opacity = 0.52;
+      group.scale.setScalar(1.16);
+    } else {
+      ringMat.color.setHex(0xfbbf24);
+      ringMat.emissive.setHex(0xd97706);
+      ringMat.emissiveIntensity = 0.45;
+      innerMat.color.setHex(0x38bdf8);
+      innerMat.opacity = 0.28;
+      group.scale.setScalar(1.0);
+    }
+  };
+
+  return { group, outerRing, innerDisc, targetId: target.id, setHit };
 }

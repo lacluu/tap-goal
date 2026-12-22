@@ -8,6 +8,7 @@ import {
   GOAL_HEIGHT,
   GOAL_WIDTH,
   GoalBlockerPanel,
+  GoalTargetDef,
   PITCH_LENGTH,
   PITCH_WIDTH,
   POST_RADIUS,
@@ -18,6 +19,12 @@ import {
 const TARGET_POSTS: ReadonlyArray<{ x: number; z: number }> = [
   { x: -GOAL_WIDTH / 2, z: TARGET_GOAL_Z },
   { x: GOAL_WIDTH / 2, z: TARGET_GOAL_Z },
+];
+
+const SOUTH_GOAL_Z = PITCH_LENGTH / 2;
+const SOUTH_POSTS: ReadonlyArray<{ x: number; z: number }> = [
+  { x: -GOAL_WIDTH / 2, z: SOUTH_GOAL_Z },
+  { x: GOAL_WIDTH / 2, z: SOUTH_GOAL_Z },
 ];
 
 const BLOCKER_Z = TARGET_GOAL_Z + 0.02;
@@ -34,9 +41,18 @@ export class CollisionManager {
     sideRails: boolean,
     goalAlreadyScored: boolean,
     events: PhysicsEvent[],
-    goalBlockers: GoalBlockerPanel[] = []
-  ): { scored: boolean; outOfBounds: boolean; missReason?: string } {
+    goalBlockers: GoalBlockerPanel[] = [],
+    goalTargets: GoalTargetDef[] = [],
+    hitTargetIds?: Set<string>,
+    dualGoal = false
+  ): {
+    scored: boolean;
+    scoredGoalSide?: 'north' | 'south';
+    outOfBounds: boolean;
+    missReason?: string;
+  } {
     let scored = false;
+    let scoredGoalSide: 'north' | 'south' | undefined;
     let outOfBounds = false;
     let missReason: string | undefined;
 
@@ -102,27 +118,66 @@ export class CollisionManager {
           const tz = worldNx;
           const vt = ball.vx * tx + ball.vz * tz;
 
-          ball.vx -= (1 + restitution) * vn * worldNx;
-          ball.vz -= (1 + restitution) * vn * worldNz;
+          if (card.role === 'teammate') {
+            // 2-touch wall-pass: redirect toward the goal mouth with crisp first-time pass pace
+            const prevVx = ball.vx - (1 + restitution) * vn * worldNx;
+            const prevVz = ball.vz - (1 + restitution) * vn * worldNz;
+            const refSpeed = Math.hypot(prevVx, prevVz);
+            const targetAngleX = Math.max(-1.05, Math.min(1.05, ball.x * 0.25));
+            const toGoalX = targetAngleX - ball.x;
+            const toGoalZ = TARGET_GOAL_Z - 0.5 - ball.z;
+            const toGoalLen = Math.max(0.001, Math.hypot(toGoalX, toGoalZ));
+            const gx = toGoalX / toGoalLen;
+            const gz = toGoalZ / toGoalLen;
 
-          // Preserve geometric reflection angle cleanly across multi-card bounces
-          ball.spinY = Math.max(
-            -6.2,
-            Math.min(6.2, ball.spinY * 0.85 - vt * 0.018)
-          );
+            const rx = refSpeed > 0.05 ? prevVx / refSpeed : gx;
+            const rz = refSpeed > 0.05 ? prevVz / refSpeed : gz;
+            const mixX = rx * 0.42 + gx * 0.58;
+            const mixZ = rz * 0.42 + gz * 0.58;
+            const mixLen = Math.max(0.001, Math.hypot(mixX, mixZ));
+            const passSpeed = Math.min(18.5, Math.max(11.5, refSpeed * 1.12));
 
-          card.hitFlash = Math.min(1, impactSpeed / 10);
-          card.tiltVelX -= worldNz * impactSpeed * 0.35;
-          card.tiltVelZ += worldNx * impactSpeed * 0.35;
+            ball.vx = (mixX / mixLen) * passSpeed;
+            ball.vz = (mixZ / mixLen) * passSpeed;
+            ball.vy = Math.max(ball.vy, 1.15);
+            ball.spinY *= 0.45;
 
-          events.push({
-            type: 'card_hit',
-            x: ball.x,
-            y: ball.y,
-            z: ball.z,
-            speed: impactSpeed,
-            obstacleId: card.id,
-          });
+            card.hitFlash = Math.min(1, impactSpeed / 8);
+            card.tiltVelX -= worldNz * impactSpeed * 0.35;
+            card.tiltVelZ += worldNx * impactSpeed * 0.35;
+
+            events.push({
+              type: 'teammate_pass',
+              x: ball.x,
+              y: ball.y,
+              z: ball.z,
+              speed: passSpeed,
+              obstacleId: card.id,
+              bonusPoints: 150,
+            });
+          } else {
+            ball.vx -= (1 + restitution) * vn * worldNx;
+            ball.vz -= (1 + restitution) * vn * worldNz;
+
+            // Preserve geometric reflection angle cleanly across multi-card bounces
+            ball.spinY = Math.max(
+              -6.2,
+              Math.min(6.2, ball.spinY * 0.85 - vt * 0.018)
+            );
+
+            card.hitFlash = Math.min(1, impactSpeed / 10);
+            card.tiltVelX -= worldNz * impactSpeed * 0.35;
+            card.tiltVelZ += worldNx * impactSpeed * 0.35;
+
+            events.push({
+              type: 'card_hit',
+              x: ball.x,
+              y: ball.y,
+              z: ball.z,
+              speed: impactSpeed,
+              obstacleId: card.id,
+            });
+          }
         }
       }
     }
@@ -258,11 +313,12 @@ export class CollisionManager {
       }
     }
 
-    // 2. Vertical Goalpost collisions (only if ball height is below crossbar)
+    // 2. Vertical Goalpost collisions (North Goal -Z, and South Goal +Z in dualGoal mode)
     const postMinDist = BALL_RADIUS + POST_RADIUS;
     if (ball.y - BALL_RADIUS < GOAL_HEIGHT + POST_RADIUS) {
-      for (let i = 0; i < TARGET_POSTS.length; i++) {
-        const post = TARGET_POSTS[i];
+      const postSets = dualGoal ? [...TARGET_POSTS, ...SOUTH_POSTS] : TARGET_POSTS;
+      for (let i = 0; i < postSets.length; i++) {
+        const post = postSets[i];
         const dx = ball.x - post.x;
         const dz = ball.z - post.z;
         const distSq = dx * dx + dz * dz;
@@ -290,30 +346,58 @@ export class CollisionManager {
       }
     }
 
-    // 3. 3D Horizontal Crossbar collision at (z = TARGET_GOAL_Z, y = GOAL_HEIGHT)
+    // 3. 3D Horizontal Crossbar collision at North Goal (-Z) and South Goal (+Z)
     if (Math.abs(ball.x) <= GOAL_WIDTH / 2 + BALL_RADIUS) {
-      const dz = ball.z - TARGET_GOAL_Z;
-      const dy = ball.y - GOAL_HEIGHT;
-      const distSq = dz * dz + dy * dy;
-      if (distSq > 0 && distSq < postMinDist * postMinDist) {
-        const dist = Math.sqrt(distSq);
-        const nz = dz / dist;
-        const ny = dy / dist;
-        ball.z += nz * (postMinDist - dist);
-        ball.y += ny * (postMinDist - dist);
+      const crossbarZs = dualGoal ? [TARGET_GOAL_Z, SOUTH_GOAL_Z] : [TARGET_GOAL_Z];
+      for (let cbi = 0; cbi < crossbarZs.length; cbi++) {
+        const cbZ = crossbarZs[cbi];
+        const dz = ball.z - cbZ;
+        const dy = ball.y - GOAL_HEIGHT;
+        const distSq = dz * dz + dy * dy;
+        if (distSq > 0 && distSq < postMinDist * postMinDist) {
+          const dist = Math.sqrt(distSq);
+          const nz = dz / dist;
+          const ny = dy / dist;
+          ball.z += nz * (postMinDist - dist);
+          ball.y += ny * (postMinDist - dist);
 
-        const vn = ball.vz * nz + ball.vy * ny;
-        if (vn < 0) {
-          const impactSpeed = Math.abs(vn);
-          ball.vz -= (1 + 0.84) * vn * nz;
-          ball.vy -= (1 + 0.84) * vn * ny;
-          events.push({
-            type: 'post_hit',
-            x: ball.x,
-            y: GOAL_HEIGHT,
-            z: TARGET_GOAL_Z,
-            speed: impactSpeed,
-          });
+          const vn = ball.vz * nz + ball.vy * ny;
+          if (vn < 0) {
+            const impactSpeed = Math.abs(vn);
+            ball.vz -= (1 + 0.84) * vn * nz;
+            ball.vy -= (1 + 0.84) * vn * ny;
+            events.push({
+              type: 'post_hit',
+              x: ball.x,
+              y: GOAL_HEIGHT,
+              z: cbZ,
+              speed: impactSpeed,
+            });
+          }
+        }
+      }
+    }
+
+    // 3b. Bonus Goal Target Rings near the goal mouth plane
+    if (goalTargets.length > 0 && !goalAlreadyScored) {
+      const targetPlaneZ = TARGET_GOAL_Z - 0.1;
+      if (Math.abs(ball.z - targetPlaneZ) <= BALL_RADIUS + 0.32) {
+        for (let tIdx = 0; tIdx < goalTargets.length; tIdx++) {
+          const tgt = goalTargets[tIdx];
+          if (hitTargetIds?.has(tgt.id)) continue;
+          const distXY = Math.hypot(ball.x - tgt.x, ball.y - tgt.y);
+          if (distXY <= tgt.radius + BALL_RADIUS * 0.58) {
+            hitTargetIds?.add(tgt.id);
+            events.push({
+              type: 'target_hit',
+              x: tgt.x,
+              y: tgt.y,
+              z: targetPlaneZ,
+              speed: Math.hypot(ball.vx, ball.vy, ball.vz),
+              obstacleId: tgt.id,
+              bonusPoints: tgt.bonusPoints,
+            });
+          }
         }
       }
     }
@@ -329,6 +413,7 @@ export class CollisionManager {
       if (underCrossbar || goalAlreadyScored) {
         if (!goalAlreadyScored && ball.z <= TARGET_GOAL_Z - BALL_RADIUS) {
           scored = true;
+          scoredGoalSide = 'north';
           events.push({
             type: 'goal',
             x: ball.x,
@@ -356,7 +441,7 @@ export class CollisionManager {
           ball.y = GOAL_HEIGHT - BALL_RADIUS;
           ball.vy = -Math.abs(ball.vy) * 0.28;
         }
-        return { scored, outOfBounds };
+        return { scored, scoredGoalSide, outOfBounds };
       } else {
         if (ball.z < TARGET_GOAL_Z - BALL_RADIUS * 1.4) {
           outOfBounds = true;
@@ -370,7 +455,57 @@ export class CollisionManager {
             reason: missReason,
           });
         }
-        return { scored, outOfBounds, missReason };
+        return { scored, scoredGoalSide, outOfBounds, missReason };
+      }
+    }
+
+    if (dualGoal && ball.z > SOUTH_GOAL_Z && inGoalMouthX) {
+      if (underCrossbar || goalAlreadyScored) {
+        if (!goalAlreadyScored && ball.z >= SOUTH_GOAL_Z + BALL_RADIUS) {
+          scored = true;
+          scoredGoalSide = 'south';
+          events.push({
+            type: 'goal',
+            x: ball.x,
+            y: ball.y,
+            z: ball.z,
+            speed: Math.hypot(ball.vx, ball.vy, ball.vz),
+          });
+        }
+
+        const southBackZ = SOUTH_GOAL_Z + GOAL_DEPTH - BALL_RADIUS;
+        if (ball.z > southBackZ) {
+          ball.z = southBackZ;
+          ball.vz = -Math.abs(ball.vz) * 0.22;
+          ball.vx *= 0.5;
+          ball.spinY *= 0.3;
+        }
+        if (ball.x - BALL_RADIUS < -goalHalfW + POST_RADIUS) {
+          ball.x = -goalHalfW + POST_RADIUS + BALL_RADIUS;
+          ball.vx = Math.abs(ball.vx) * 0.28;
+        } else if (ball.x + BALL_RADIUS > goalHalfW - POST_RADIUS) {
+          ball.x = goalHalfW - POST_RADIUS - BALL_RADIUS;
+          ball.vx = -Math.abs(ball.vx) * 0.28;
+        }
+        if (ball.y + BALL_RADIUS > GOAL_HEIGHT) {
+          ball.y = GOAL_HEIGHT - BALL_RADIUS;
+          ball.vy = -Math.abs(ball.vy) * 0.28;
+        }
+        return { scored, scoredGoalSide, outOfBounds };
+      } else {
+        if (ball.z > SOUTH_GOAL_Z + BALL_RADIUS * 1.4) {
+          outOfBounds = true;
+          missReason = 'Shot flew over the crossbar.';
+          events.push({
+            type: 'out_of_bounds',
+            x: ball.x,
+            y: ball.y,
+            z: ball.z,
+            speed: Math.hypot(ball.vx, ball.vy, ball.vz),
+            reason: missReason,
+          });
+        }
+        return { scored, scoredGoalSide, outOfBounds, missReason };
       }
     }
 
@@ -419,10 +554,11 @@ export class CollisionManager {
 
     // Goal-line out-of-bounds outside the goal mouth (z < -halfL or z > +halfL)
     if (!goalAlreadyScored) {
-      if (
-        (ball.z < -halfL - BALL_RADIUS && !inGoalMouthX) ||
-        ball.z > halfL + BALL_RADIUS
-      ) {
+      const hitNorthLine = ball.z < -halfL - BALL_RADIUS && !inGoalMouthX;
+      const hitSouthLine = dualGoal
+        ? ball.z > halfL + BALL_RADIUS && !inGoalMouthX
+        : ball.z > halfL + BALL_RADIUS;
+      if (hitNorthLine || hitSouthLine) {
         outOfBounds = true;
         missReason = 'Ball went past the goal line.';
         events.push({
@@ -436,7 +572,7 @@ export class CollisionManager {
       }
     }
 
-    return { scored, outOfBounds, missReason };
+    return { scored, scoredGoalSide, outOfBounds, missReason };
   }
 
   /**

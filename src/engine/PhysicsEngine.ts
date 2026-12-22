@@ -7,6 +7,7 @@ import {
   FIXED_DT,
   GRAVITY,
   GoalBlockerPanel,
+  GoalTargetDef,
   MAGNUS_COEFF,
   MAX_SHOT_SPEED,
   MAX_SPIN,
@@ -14,6 +15,9 @@ import {
   PhysicsEvent,
   ROLLING_FRICTION,
   SPIN_DECAY,
+  ShotTechnique,
+  TARGET_GOAL_Z,
+  WindState,
   computeLoftRatioFromDistance,
 } from '../types/game';
 import { CollisionManager } from './CollisionManager';
@@ -26,6 +30,9 @@ export type ShotImpulse =
       spinY: number;
       hopVy: number;
       loftRatio: number;
+      technique: ShotTechnique;
+      dipSpin: number;
+      knucklePhase: number;
     }
   | {
       hit: false;
@@ -36,9 +43,13 @@ export type ShotImpulse =
 export class PhysicsEngine {
   private readonly collisionManager = new CollisionManager();
   private accumulator = 0;
+  private flightTime = 0;
+  private hitTargetsThisShot = new Set<string>();
 
   resetAccumulator() {
     this.accumulator = 0;
+    this.flightTime = 0;
+    this.hitTargetsThisShot.clear();
   }
 
   /**
@@ -52,7 +63,8 @@ export class PhysicsEngine {
     cardAngle: number,
     ballX: number,
     ballZ: number,
-    powerRatio: number
+    powerRatio: number,
+    technique: ShotTechnique = 'standard'
   ): ShotImpulse {
     const clampedPower = Math.max(0.05, Math.min(1, powerRatio));
     const dx = ballX - strikerX;
@@ -169,13 +181,38 @@ export class PhysicsEngine {
       )
     );
 
+    let finalVx = dirX * horizSpeed;
+    let finalVz = dirZ * horizSpeed;
+    let finalHopVy = hopVy;
+    let finalSpinY = spinY;
+    let dipSpin = 0;
+    let knucklePhase = 0;
+
+    if (technique === 'topspin') {
+      // Topspin Dip: adds climb lift + strong downward Magnus dip
+      finalHopVy = Math.max(hopVy + 1.15, 2.35 + clampedPower * 1.45);
+      finalVx *= 0.98;
+      finalVz *= 0.98;
+      finalSpinY *= 0.6;
+      dipSpin = 4.6 + clampedPower * 4.2;
+    } else if (technique === 'knuckle') {
+      // Knuckleball: high straight velocity, minimal side spin, deterministic mid-air flutter
+      finalVx *= 1.04;
+      finalVz *= 1.04;
+      finalSpinY *= 0.14;
+      knucklePhase = strikerX * 1.7 + strikerZ * 0.9 + clampedPower * 4.3;
+    }
+
     return {
       hit: true,
-      vx: dirX * horizSpeed,
-      vz: dirZ * horizSpeed,
-      spinY,
-      hopVy,
+      vx: finalVx,
+      vz: finalVz,
+      spinY: finalSpinY,
+      hopVy: finalHopVy,
       loftRatio,
+      technique,
+      dipSpin,
+      knucklePhase,
     };
   }
 
@@ -188,10 +225,17 @@ export class PhysicsEngine {
     dt: number,
     sideRails: boolean,
     goalAlreadyScored: boolean,
-    goalBlockers: GoalBlockerPanel[] = []
+    goalBlockers: GoalBlockerPanel[] = [],
+    wind?: WindState,
+    wetTurf = false,
+    goalTargets: GoalTargetDef[] = [],
+    motionStartTime = 0,
+    keeperDiveSpeed = 0,
+    dualGoal = false
   ): {
     isMoving: boolean;
     scored: boolean;
+    scoredGoalSide?: 'north' | 'south';
     outOfBounds: boolean;
     missReason?: string;
     events: PhysicsEvent[];
@@ -201,11 +245,13 @@ export class PhysicsEngine {
 
     const events: PhysicsEvent[] = [];
     let scored = false;
+    let scoredGoalSide: 'north' | 'south' | undefined;
     let outOfBounds = false;
     let missReason: string | undefined;
 
     while (this.accumulator >= FIXED_DT) {
       this.accumulator -= FIXED_DT;
+      this.flightTime += FIXED_DT;
       const res = this.stepFixed(
         ball,
         obstacles,
@@ -213,9 +259,20 @@ export class PhysicsEngine {
         sideRails,
         goalAlreadyScored || scored,
         events,
-        goalBlockers
+        goalBlockers,
+        wind,
+        wetTurf,
+        this.flightTime,
+        goalTargets,
+        this.hitTargetsThisShot,
+        motionStartTime + this.flightTime,
+        keeperDiveSpeed,
+        dualGoal
       );
-      if (res.scored) scored = true;
+      if (res.scored) {
+        scored = true;
+        if (res.scoredGoalSide) scoredGoalSide = res.scoredGoalSide;
+      }
       if (res.outOfBounds) {
         outOfBounds = true;
         if (res.missReason) missReason = res.missReason;
@@ -224,7 +281,7 @@ export class PhysicsEngine {
 
     const speedSq = ball.vx * ball.vx + ball.vz * ball.vz;
     const isMoving =
-      speedSq > 0.015 ||
+      speedSq > 0.022 ||
       Math.abs(ball.vy) > 0.05 ||
       ball.y > BALL_RADIUS + 0.015;
 
@@ -236,7 +293,7 @@ export class PhysicsEngine {
       ball.spinY = 0;
     }
 
-    return { isMoving, scored, outOfBounds, missReason, events };
+    return { isMoving, scored, scoredGoalSide, outOfBounds, missReason, events };
   }
 
   stepFixed(
@@ -246,8 +303,49 @@ export class PhysicsEngine {
     sideRails: boolean,
     goalAlreadyScored: boolean,
     events: PhysicsEvent[],
-    goalBlockers: GoalBlockerPanel[] = []
-  ): { scored: boolean; outOfBounds: boolean; missReason?: string } {
+    goalBlockers: GoalBlockerPanel[] = [],
+    wind?: WindState,
+    wetTurf = false,
+    flightTime = 0,
+    goalTargets: GoalTargetDef[] = [],
+    hitTargetIds?: Set<string>,
+    motionTime = 0,
+    keeperDiveSpeed = 0,
+    dualGoal = false
+  ): {
+    scored: boolean;
+    scoredGoalSide?: 'north' | 'south';
+    outOfBounds: boolean;
+    missReason?: string;
+  } {
+    const isAirborne = ball.y > BALL_RADIUS + 0.015;
+
+    // Wind gust aerodynamic force: lightweight paper ball curves mid-air;
+    // once grounded on turf, grass friction dominates so the ball settles cleanly.
+    if (
+      isAirborne &&
+      wind &&
+      (Math.abs(wind.x) > 0.01 || Math.abs(wind.z) > 0.01)
+    ) {
+      const gustWave =
+        1 + wind.gustStrength * 0.42 * Math.sin(flightTime * 4.4 + wind.gustPhase);
+      const altBoost =
+        1 + Math.min(0.65, Math.max(0, ball.y - BALL_RADIUS) * 0.65);
+      const factor = gustWave * altBoost;
+      ball.vx += wind.x * factor * dt;
+      ball.vz += wind.z * factor * dt;
+
+      // Crosswind slightly induces curved spin on lightweight ball
+      const spd = Math.hypot(ball.vx, ball.vz);
+      if (spd > 1.2) {
+        const cross = (wind.x * -ball.vz + wind.z * ball.vx) / spd;
+        ball.spinY = Math.max(
+          -MAX_SPIN,
+          Math.min(MAX_SPIN, ball.spinY + cross * 0.24 * dt)
+        );
+      }
+    }
+
     // Magnus curve lateral acceleration perpendicular to velocity: (-vz, vx)
     const speed = Math.hypot(ball.vx, ball.vz);
     if (speed > 0.35 && Math.abs(ball.spinY) > 0.01) {
@@ -258,17 +356,43 @@ export class PhysicsEngine {
       ball.vz += az * dt;
     }
 
+    // Shot Technique aerodynamics: Topspin Dip & Knuckleball Flutter
+    if (isAirborne && ball.technique === 'topspin' && (ball.dipSpin ?? 0) > 0.05) {
+      ball.vy -= (ball.dipSpin ?? 0) * 1.05 * dt;
+      ball.dipSpin = (ball.dipSpin ?? 0) * Math.exp(-0.5 * dt);
+    } else if (isAirborne && ball.technique === 'knuckle' && speed > 4.0) {
+      const kp = ball.knucklePhase ?? 0;
+      const latWave = Math.sin(flightTime * 11.5 + kp) * 4.6;
+      const vertWave = Math.cos(flightTime * 14.2 + kp * 1.3) * 2.5;
+      ball.vx += (-ball.vz / speed) * latWave * dt;
+      ball.vz += (ball.vx / speed) * latWave * dt;
+      ball.vy += vertWave * dt;
+    }
+
     // Integrate 3D position
     ball.x += ball.vx * dt;
     ball.z += ball.vz * dt;
 
-    // Airborne vs ground drag
-    const isAirborne = ball.y > BALL_RADIUS + 0.015;
-    const dragRate = isAirborne ? AIR_DRAG : ROLLING_FRICTION;
+    // Airborne vs ground drag (wet turf skids slightly further)
+    const dragRate = isAirborne
+      ? AIR_DRAG
+      : ROLLING_FRICTION * (wetTurf ? 0.82 : 1.0);
     const linearDrag = Math.exp(-dragRate * dt);
     ball.vx *= linearDrag;
     ball.vz *= linearDrag;
     ball.spinY *= Math.exp(-(isAirborne ? SPIN_DECAY * 0.45 : SPIN_DECAY) * dt);
+
+    // Subtle Coulomb turf rolling resistance at low speeds so grounded balls come to rest crisply
+    if (!isAirborne) {
+      const postSpeed = Math.hypot(ball.vx, ball.vz);
+      if (postSpeed > 0 && postSpeed < 1.35) {
+        const decel = (wetTurf ? 0.34 : 0.58) * dt;
+        const nextSpeed = Math.max(0, postSpeed - decel);
+        const scale = nextSpeed / postSpeed;
+        ball.vx *= scale;
+        ball.vz *= scale;
+      }
+    }
 
     // Parabolic gravity & pitch turf bounce
     if (isAirborne || ball.vy !== 0) {
@@ -277,19 +401,54 @@ export class PhysicsEngine {
       if (ball.y <= BALL_RADIUS) {
         ball.y = BALL_RADIUS;
         if (Math.abs(ball.vy) > 0.85) {
-          ball.vy = -ball.vy * 0.52;
+          ball.vy = -ball.vy * (wetTurf ? 0.45 : 0.52);
           // Turf impact dampens horizontal speed slightly
-          ball.vx *= 0.94;
-          ball.vz *= 0.94;
+          ball.vx *= wetTurf ? 0.96 : 0.94;
+          ball.vz *= wetTurf ? 0.96 : 0.94;
         } else {
           ball.vy = 0;
         }
       }
     }
 
-    // Update obstacle card spring wobble
+    // Update obstacle card patrol motion, reactive keeper dive, and spring wobble
     for (let i = 0; i < obstacles.length; i++) {
       const c = obstacles[i];
+      if (c.motion) {
+        const phase = c.motion.phase ?? 0;
+        c.x = c.baseX + Math.sin(motionTime * c.motion.speed + phase) * c.motion.range;
+      }
+
+      const northThreat =
+        c.role === 'keeper' &&
+        c.baseZ < 0 &&
+        keeperDiveSpeed > 0 &&
+        !goalAlreadyScored &&
+        ball.vz < -2.2 &&
+        ball.z < -2.8 &&
+        ball.z > TARGET_GOAL_Z - 0.15;
+      const southThreat =
+        dualGoal &&
+        c.role === 'keeper' &&
+        c.baseZ > 0 &&
+        keeperDiveSpeed > 0 &&
+        !goalAlreadyScored &&
+        ball.vz > 2.2 &&
+        ball.z > 2.8 &&
+        ball.z < -TARGET_GOAL_Z + 0.15;
+
+      if (northThreat || southThreat) {
+        const baseForDive = c.motion ? c.x : c.baseX;
+        const desiredX = Math.max(-1.42, Math.min(1.42, ball.x));
+        const delta = desiredX - (baseForDive + c.diveX);
+        const stepDive = Math.sign(delta) * Math.min(Math.abs(delta), keeperDiveSpeed * dt);
+        c.diveX = Math.max(-0.85, Math.min(0.85, c.diveX + stepDive));
+        c.x = Math.max(-1.55, Math.min(1.55, baseForDive + c.diveX));
+        c.tiltZ = Math.max(-0.34, Math.min(0.34, -Math.sign(stepDive || c.diveX) * 0.22));
+      } else if (c.motion) {
+        c.x = Math.max(-4.5, Math.min(4.5, c.x));
+      }
+
       if (
         c.tiltX !== 0 ||
         c.tiltZ !== 0 ||
@@ -325,7 +484,10 @@ export class PhysicsEngine {
       sideRails,
       goalAlreadyScored,
       events,
-      goalBlockers
+      goalBlockers,
+      goalTargets,
+      hitTargetIds,
+      dualGoal
     );
   }
 }

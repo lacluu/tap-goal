@@ -4,10 +4,13 @@ import {
   CardCollider,
   FIXED_DT,
   GoalBlockerPanel,
+  GoalTargetDef,
   PhysicsEvent,
+  ShotTechnique,
   TrajectoryResult,
   Vec2,
   Vec3,
+  WindState,
 } from '../types/game';
 import { PhysicsEngine } from './PhysicsEngine';
 
@@ -26,8 +29,14 @@ export class TrajectoryPredictor {
     powerRatio: number,
     obstacles: CardCollider[],
     sideRails: boolean,
-    maxSeconds = 3.2,
-    goalBlockers: GoalBlockerPanel[] = []
+    maxSeconds = 5.5,
+    goalBlockers: GoalBlockerPanel[] = [],
+    wind?: WindState,
+    wetTurf = false,
+    technique: ShotTechnique = 'standard',
+    goalTargets: GoalTargetDef[] = [],
+    motionStartTime = 0,
+    keeperDiveSpeed = 0
   ): TrajectoryResult {
     const impulse = this.engine.computeShotImpulse(
       strikerX,
@@ -35,7 +44,8 @@ export class TrajectoryPredictor {
       cardAngle,
       ballStart.x,
       ballStart.z,
-      powerRatio
+      powerRatio,
+      technique
     );
 
     if (!impulse.hit) {
@@ -56,11 +66,15 @@ export class TrajectoryPredictor {
       vy: impulse.hopVy,
       vz: impulse.vz,
       spinY: impulse.spinY,
+      technique: impulse.technique,
+      dipSpin: impulse.dipSpin,
+      knucklePhase: impulse.knucklePhase,
     };
 
     // Clone obstacle colliders so preview does not mutate live visual wobble state
     const simObstacles: CardCollider[] = obstacles.map((o) => ({
       ...o,
+      diveX: o.diveX ?? 0,
       hitFlash: 0,
       tiltX: 0,
       tiltZ: 0,
@@ -72,11 +86,13 @@ export class TrajectoryPredictor {
     const rebounds: Vec3[] = [];
     const totalSteps = Math.floor(maxSeconds / FIXED_DT);
     const events: PhysicsEvent[] = [];
+    const hitTargets = new Set<string>();
 
     let outcome: 'goal' | 'out' | 'stopped' = 'stopped';
 
     for (let step = 0; step < totalSteps; step++) {
       events.length = 0;
+      const ft = (step + 1) * FIXED_DT;
       const res = this.engine.stepFixed(
         ball,
         simObstacles,
@@ -84,23 +100,35 @@ export class TrajectoryPredictor {
         sideRails,
         false,
         events,
-        goalBlockers
+        goalBlockers,
+        wind,
+        wetTurf,
+        ft,
+        goalTargets,
+        hitTargets,
+        motionStartTime + ft,
+        keeperDiveSpeed
       );
 
+      let pushedThisStep = false;
       for (let e = 0; e < events.length; e++) {
         const ev = events[e];
         if (
           ev.type === 'card_hit' ||
+          ev.type === 'teammate_pass' ||
           ev.type === 'post_hit' ||
           ev.type === 'rail_hit' ||
           ev.type === 'blocker_hit'
         ) {
           rebounds.push({ x: ev.x, y: ev.y, z: ev.z });
-          points.push({ x: ball.x, y: ball.y, z: ball.z });
+          if (!pushedThisStep) {
+            points.push({ x: ball.x, y: ball.y, z: ball.z });
+            pushedThisStep = true;
+          }
         }
       }
 
-      if (step % 4 === 0) {
+      if (step % 4 === 0 && !pushedThisStep) {
         points.push({ x: ball.x, y: ball.y, z: ball.z });
       }
 
@@ -118,8 +146,8 @@ export class TrajectoryPredictor {
 
       const speedSq = ball.vx * ball.vx + ball.vz * ball.vz;
       if (
-        speedSq < 0.025 &&
-        Math.abs(ball.vy) < 0.05 &&
+        speedSq <= 0.022 &&
+        Math.abs(ball.vy) <= 0.05 &&
         ball.y <= BALL_RADIUS + 0.015
       ) {
         points.push({ x: ball.x, y: ball.y, z: ball.z });

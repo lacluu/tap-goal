@@ -8,6 +8,7 @@ import {
   GOAL_HEIGHT,
   GOAL_WIDTH,
   GoalBlockerPreset,
+  GoalTargetDef,
   ObstacleCardDef,
   PITCH_LENGTH,
   PITCH_WIDTH,
@@ -21,6 +22,7 @@ interface MapThumbnailProps {
   obstacles: ObstacleCardDef[];
   sideRails: boolean;
   goalBlocker?: GoalBlockerPreset;
+  goalTargets?: GoalTargetDef[];
   striker?: { x: number; z: number; angleDeg: number } | null;
   className?: string;
 }
@@ -30,6 +32,7 @@ export const MapThumbnail: React.FC<MapThumbnailProps> = ({
   obstacles,
   sideRails,
   goalBlocker = 'none',
+  goalTargets = [],
   striker = null,
   className = '',
 }) => {
@@ -246,10 +249,24 @@ export const MapThumbnail: React.FC<MapThumbnailProps> = ({
         </g>
       )}
 
+      {/* Bonus Goal Target Rings */}
+      {goalTargets.map((gt) => (
+        <circle
+          key={gt.id}
+          cx={gt.x}
+          cy={TARGET_GOAL_Z - 0.14}
+          r={Math.max(0.24, gt.radius * 0.72)}
+          fill="rgba(56, 189, 248, 0.25)"
+          stroke="#FBBF24"
+          strokeWidth={0.11}
+        />
+      ))}
+
       {/* Obstacle Cards & Boards */}
       {obstacles.map((obs) => {
         const isBoard = obs.role === 'board';
         const isKeeper = obs.role === 'keeper';
+        const isTeammate = obs.role === 'teammate';
         const hw = isBoard ? BOARD_HALF_W : CARD_HALF_W;
         const hd = isBoard ? BOARD_HALF_D : CARD_HALF_D;
         return (
@@ -263,8 +280,24 @@ export const MapThumbnail: React.FC<MapThumbnailProps> = ({
               width={hw * 2}
               height={hd * 2}
               rx={0.1}
-              fill={isBoard ? '#F59E0B' : isKeeper ? '#334155' : '#DC2626'}
-              stroke={isBoard ? '#FEF3C7' : isKeeper ? '#E2E8F0' : '#FECACA'}
+              fill={
+                isBoard
+                  ? '#F59E0B'
+                  : isKeeper
+                  ? '#334155'
+                  : isTeammate
+                  ? '#0D9488'
+                  : '#DC2626'
+              }
+              stroke={
+                isBoard
+                  ? '#FEF3C7'
+                  : isKeeper
+                  ? '#E2E8F0'
+                  : isTeammate
+                  ? '#99F6E4'
+                  : '#FECACA'
+              }
               strokeWidth={0.09}
             />
             {!isBoard && (

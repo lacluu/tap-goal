@@ -57,6 +57,11 @@ export class CameraController {
     this.controls.enableDamping = !isSoftwareGl;
     this.controls.dampingFactor = 0.08;
     this.controls.enablePan = false;
+    this.controls.mouseButtons = {
+      LEFT: null,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.ROTATE,
+    };
     this.controls.minDistance = 4.5;
     this.controls.maxDistance = 34;
     this.controls.minPolarAngle = 0.04;
@@ -83,12 +88,22 @@ export class CameraController {
     if (enabled) {
       this.controls.enablePan = true;
       this.controls.screenSpacePanning = true;
+      this.controls.mouseButtons = {
+        LEFT: THREE.MOUSE.PAN,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.ROTATE,
+      };
       this.controls.minDistance = 1.4;
       this.controls.maxDistance = 42;
       this.controls.minPolarAngle = 0.02;
       this.controls.maxPolarAngle = Math.PI / 2 - 0.015;
     } else {
       this.controls.enablePan = false;
+      this.controls.mouseButtons = {
+        LEFT: null,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.ROTATE,
+      };
       this.controls.minDistance = 4.5;
       this.controls.maxDistance = 34;
       this.controls.minPolarAngle = 0.04;
@@ -105,6 +120,16 @@ export class CameraController {
       this.targetPos.z = Math.min(13.5, focusTarget.z + 8.5);
       this.targetLook.set(focusTarget.x * 0.3, 0.35, -4.5);
     }
+    this.transitioning = true;
+  }
+
+  setFullMatchTurnView(turn: 'p1' | 'p2', ballX: number, ballZ: number) {
+    const dir = turn === 'p1' ? 1 : -1;
+    const clampedX = THREE.MathUtils.clamp(ballX * 0.45, -3.4, 3.4);
+    const camZ = THREE.MathUtils.clamp(ballZ + dir * 11.2, -16.8, 16.8);
+    const lookZ = THREE.MathUtils.clamp(ballZ - dir * 3.8, -6.5, 6.5);
+    this.targetPos.set(clampedX * 0.65 + (turn === 'p1' ? 1.8 : -1.8), 13.4, camZ);
+    this.targetLook.set(clampedX * 0.35, 0.15, lookZ);
     this.transitioning = true;
   }
 

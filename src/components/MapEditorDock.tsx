@@ -8,6 +8,7 @@ import {
   Sliders,
   Trash2,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { EditorDraft, EditorTool } from '../controllers/GameController';
@@ -31,6 +32,7 @@ interface MapEditorDockProps {
 const TOOLS: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
   { id: 'ball', label: 'Place Ball', icon: <Circle className="h-3.5 w-3.5" /> },
   { id: 'defender', label: '+ Defender', icon: <UserPlus className="h-3.5 w-3.5" /> },
+  { id: 'teammate', label: '+ 1-2 Pass', icon: <Users className="h-3.5 w-3.5" /> },
   { id: 'keeper', label: '+ Keeper', icon: <Shield className="h-3.5 w-3.5" /> },
   { id: 'board', label: '+ Board', icon: <Sliders className="h-3.5 w-3.5" /> },
   { id: 'select', label: 'Select', icon: <Check className="h-3.5 w-3.5" /> },
@@ -99,6 +101,20 @@ export const MapEditorDock: React.FC<MapEditorDockProps> = ({
             }`}
           >
             Side Rails: {draft.sideRails ? 'ON' : 'OFF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateDraft({ enableGoalTargets: !draft.enableGoalTargets })
+            }
+            className={`rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer ${
+              draft.enableGoalTargets
+                ? 'border-teal-400/50 bg-teal-500/20 text-teal-200'
+                : 'border-white/15 bg-[#0F1115] text-slate-300'
+            }`}
+          >
+            Bonus Rings: {draft.enableGoalTargets ? 'ON' : 'OFF'}
           </button>
 
           {savedNotice && (

@@ -1,5 +1,5 @@
 import { PhysicsEngine } from '../engine/PhysicsEngine';
-import { BALL_RADIUS, BallBody, Vec2 } from '../types/game';
+import { BALL_RADIUS, BallBody, ShotTechnique, Vec2 } from '../types/game';
 
 export class ShotController {
   private charging = false;
@@ -38,7 +38,8 @@ export class ShotController {
     strikerZ: number,
     cardAngle: number,
     ballStart: Vec2,
-    powerRatio: number
+    powerRatio: number,
+    technique: ShotTechnique = 'standard'
   ): { ball: BallBody; hit: boolean; missReason?: string } {
     this.charging = false;
     const impulse = engine.computeShotImpulse(
@@ -47,7 +48,8 @@ export class ShotController {
       cardAngle,
       ballStart.x,
       ballStart.z,
-      powerRatio
+      powerRatio,
+      technique
     );
 
     if (!impulse.hit) {
@@ -76,6 +78,9 @@ export class ShotController {
         vy: impulse.hopVy,
         vz: impulse.vz,
         spinY: impulse.spinY,
+        technique: impulse.technique,
+        dipSpin: impulse.dipSpin,
+        knucklePhase: impulse.knucklePhase,
       },
     };
   }

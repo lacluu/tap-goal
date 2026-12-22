@@ -1,6 +1,186 @@
-import { BallVersionDef, PitchThemeDef, PlayerVersionDef } from '../types/game';
+import {
+  BallVersionDef,
+  FullMatchBenchPlayer,
+  FullMatchFormationId,
+  FullMatchPlayerSlot,
+  PitchThemeDef,
+  PlayerVersionDef,
+  SaveData,
+  StadiumLightingId,
+  StadiumLightingPresetDef,
+  UnlockCondition,
+  WeatherModeId,
+} from '../types/game';
 
-export const DEFAULT_LIGHTING_LEVEL = 0.72;
+export const DEFAULT_LIGHTING_LEVEL = 0.78;
+export const DEFAULT_LIGHTING_PRESET_ID: StadiumLightingId = 'daylight';
+export const DEFAULT_WEATHER_MODE_ID: WeatherModeId = 'dynamic';
+
+export const STADIUM_LIGHTING_PRESETS: StadiumLightingPresetDef[] = [
+  {
+    id: 'daylight',
+    name: 'Matchday Noon',
+    subtitle: 'Crisp sunlit tabletop arena & clean shadows',
+    swatchHex: '#CBD5E1',
+    accentHex: '#FBBF24',
+    skyHex: 0xcfd4dc,
+    fogHex: 0xcfd4dc,
+    fogNear: 34,
+    fogFar: 74,
+    hemiSkyHex: 0xf6f9ff,
+    hemiGroundHex: 0x7b8375,
+    hemiIntensity: 0.85,
+    keyHex: 0xfff5e4,
+    keyIntensity: 1.44,
+    keyPos: [11.5, 19.5, 12.5],
+    rimHex: 0xdbeafe,
+    rimIntensity: 0.48,
+    rimPos: [-12, 10, -14],
+    envIntensity: 0.42,
+    exposureBase: 0.56,
+    floodlightIntensity: 0.25,
+    floodlightHex: 0xfef9c3,
+    lampEmissiveIntensity: 0.45,
+  },
+  {
+    id: 'golden_hour',
+    name: 'Golden Hour',
+    subtitle: 'Warm low-angle dusk sun & long shadows',
+    swatchHex: '#D99B66',
+    accentHex: '#F97316',
+    skyHex: 0xd8b499,
+    fogHex: 0xd2a88c,
+    fogNear: 28,
+    fogFar: 64,
+    hemiSkyHex: 0xffedd5,
+    hemiGroundHex: 0x5c4a3e,
+    hemiIntensity: 0.76,
+    keyHex: 0xffb668,
+    keyIntensity: 1.62,
+    keyPos: [17.5, 9.8, 8.5],
+    rimHex: 0x93c5fd,
+    rimIntensity: 0.54,
+    rimPos: [-14, 8, -11],
+    envIntensity: 0.36,
+    exposureBase: 0.54,
+    floodlightIntensity: 1.8,
+    floodlightHex: 0xfde68a,
+    lampEmissiveIntensity: 1.25,
+  },
+  {
+    id: 'floodlight_night',
+    name: 'Night Floodlights',
+    subtitle: 'Midnight arena under 4 glowing corner pylons',
+    swatchHex: '#0F172A',
+    accentHex: '#38BDF8',
+    skyHex: 0x0d1526,
+    fogHex: 0x0d1526,
+    fogNear: 24,
+    fogFar: 60,
+    hemiSkyHex: 0x3b4d7a,
+    hemiGroundHex: 0x162235,
+    hemiIntensity: 0.56,
+    keyHex: 0xe0f2fe,
+    keyIntensity: 1.18,
+    keyPos: [9.5, 21.0, 10.5],
+    rimHex: 0x60a5fa,
+    rimIntensity: 0.72,
+    rimPos: [-12, 12, -14],
+    envIntensity: 0.28,
+    exposureBase: 0.6,
+    floodlightIntensity: 5.4,
+    floodlightHex: 0xfef3c7,
+    lampEmissiveIntensity: 2.8,
+  },
+  {
+    id: 'twilight_derby',
+    name: 'Twilight Derby',
+    subtitle: 'Deep indigo dusk with warm stadium lamps',
+    swatchHex: '#2E1F47',
+    accentHex: '#A78BFA',
+    skyHex: 0x26203d,
+    fogHex: 0x2b2345,
+    fogNear: 25,
+    fogFar: 62,
+    hemiSkyHex: 0x6d5fa7,
+    hemiGroundHex: 0x252036,
+    hemiIntensity: 0.64,
+    keyHex: 0xfdba74,
+    keyIntensity: 1.28,
+    keyPos: [14.5, 13.0, 11.5],
+    rimHex: 0x818cf8,
+    rimIntensity: 0.68,
+    rimPos: [-12, 10, -14],
+    envIntensity: 0.32,
+    exposureBase: 0.58,
+    floodlightIntensity: 4.0,
+    floodlightHex: 0xfef08a,
+    lampEmissiveIntensity: 2.2,
+  },
+  {
+    id: 'overcast_studio',
+    name: 'Soft Overcast',
+    subtitle: 'Low-contrast matte sky, zero harsh glare',
+    swatchHex: '#94A3B8',
+    accentHex: '#E2E8F0',
+    skyHex: 0xc2cbd6,
+    fogHex: 0xc2cbd6,
+    fogNear: 26,
+    fogFar: 58,
+    hemiSkyHex: 0xe2e8f0,
+    hemiGroundHex: 0x6b7280,
+    hemiIntensity: 1.04,
+    keyHex: 0xf8fafc,
+    keyIntensity: 0.92,
+    keyPos: [7.5, 22.0, 9.0],
+    rimHex: 0xcbd5e1,
+    rimIntensity: 0.42,
+    rimPos: [-10, 12, -12],
+    envIntensity: 0.45,
+    exposureBase: 0.55,
+    floodlightIntensity: 0.5,
+    floodlightHex: 0xf8fafc,
+    lampEmissiveIntensity: 0.65,
+  },
+];
+
+export const WEATHER_MODE_DEFS: Array<{
+  id: WeatherModeId;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: 'dynamic',
+    label: 'Dynamic Gusts',
+    shortLabel: 'Dynamic',
+    description: 'Shifting wind gusts & weather spells that curve lofted shots mid-air',
+  },
+  {
+    id: 'clear',
+    label: 'Clear Skies',
+    shortLabel: 'Clear',
+    description: 'Calm air with zero wind deflection for pure puzzle lines',
+  },
+  {
+    id: 'breezy',
+    label: 'Gusty Crosswind',
+    shortLabel: 'Windy',
+    description: 'Steady swirling wind gusts that bend high chips mid-flight',
+  },
+  {
+    id: 'rain',
+    label: 'Rainy Pitch',
+    shortLabel: 'Rain',
+    description: 'Slanted rainfall, fast wet-turf skid & steady crosswind',
+  },
+  {
+    id: 'storm',
+    label: 'Thunderstorm',
+    shortLabel: 'Storm',
+    description: 'Heavy rain, strong curving wind gusts & distant lightning',
+  },
+];
 
 export const PITCH_THEMES: PitchThemeDef[] = [
   {
@@ -74,6 +254,23 @@ export const PITCH_THEMES: PitchThemeDef[] = [
     borderEnd: '#064E3B',
     lineColor: 'rgba(226, 232, 240, 0.90)',
     badgeColor: '#065F46',
+  },
+  {
+    id: 'royal_champion_turf',
+    name: 'Champions Velvet',
+    subtitle: 'Prestige diamond-cut turf unlocked by winning the Knockout Cup',
+    stripeDark: '#0F4C3A',
+    stripeLight: '#14634C',
+    borderStart: '#B45309',
+    borderMid: '#D97706',
+    borderEnd: '#92400E',
+    lineColor: 'rgba(254, 243, 199, 0.95)',
+    badgeColor: '#B45309',
+    unlock: {
+      type: 'cup',
+      value: 1,
+      label: 'Win 1 Knockout Cup',
+    },
   },
 ];
 
@@ -151,6 +348,57 @@ export const PLAYER_VERSIONS: PlayerVersionDef[] = [
     badgeText: 'CH',
     pattern: 'chevron',
   },
+  {
+    id: 'cobalt_maestro',
+    name: 'ZIDANE',
+    number: 5,
+    versionLabel: 'V7 · Prestige Royal',
+    teamLabel: 'GALACTIC XI',
+    primaryColor: '#1D4ED8',
+    secondaryColor: '#1E1B4B',
+    accentColor: '#FACC15',
+    badgeText: 'GX',
+    pattern: 'sash',
+    unlock: {
+      type: 'stars',
+      value: 15,
+      label: 'Earn 15 Campaign Stars',
+    },
+  },
+  {
+    id: 'jade_phantom',
+    name: 'KAITO',
+    number: 14,
+    versionLabel: 'V8 · Prestige Jade',
+    teamLabel: 'PHANTOM 1-2',
+    primaryColor: '#0D9488',
+    secondaryColor: '#134E4A',
+    accentColor: '#A7F3D0',
+    badgeText: 'PH',
+    pattern: 'stripes',
+    unlock: {
+      type: 'daily_streak',
+      value: 1,
+      label: 'Complete 1 Daily Challenge',
+    },
+  },
+  {
+    id: 'obsidian_crown',
+    name: 'CORONA',
+    number: 99,
+    versionLabel: 'V9 · Cup Crown',
+    teamLabel: 'CUP WINNERS',
+    primaryColor: '#18181B',
+    secondaryColor: '#451A03',
+    accentColor: '#FBBF24',
+    badgeText: 'CW',
+    pattern: 'chevron',
+    unlock: {
+      type: 'cup',
+      value: 1,
+      label: 'Win 1 Knockout Cup',
+    },
+  },
 ];
 
 export const BALL_VERSIONS: BallVersionDef[] = [
@@ -209,7 +457,100 @@ export const BALL_VERSIONS: BallVersionDef[] = [
     roughness: 0.26,
     metalness: 0.48,
   },
+  {
+    id: 'starlight_pro',
+    name: 'Starlight Knuckle',
+    versionLabel: 'V6 · Star Milestone',
+    description: 'Electric cyan pro sphere unlocked at 30 Campaign Stars.',
+    pattern: 'match_pro',
+    primaryHex: '#E0F2FE',
+    secondaryHex: '#0284C7',
+    roughness: 0.28,
+    metalness: 0.22,
+    unlock: {
+      type: 'stars',
+      value: 30,
+      label: 'Earn 30 Campaign Stars',
+    },
+  },
+  {
+    id: 'royal_obsidian',
+    name: 'Royal Crown Ball',
+    versionLabel: 'V7 · Cup Champion',
+    description: 'Deep obsidian & metallic gold match ball awarded to Cup Champions.',
+    pattern: 'gold',
+    primaryHex: '#1E293B',
+    secondaryHex: '#FBBF24',
+    roughness: 0.24,
+    metalness: 0.56,
+    unlock: {
+      type: 'cup',
+      value: 1,
+      label: 'Win 1 Knockout Cup',
+    },
+  },
 ];
+
+export const CUP_BRACKET_ROUNDS: Array<{
+  roundName: string;
+  opponentName: string;
+  opponentColor: string;
+  difficulty: number;
+  keeperName: string;
+}> = [
+  {
+    roundName: 'Round of 16',
+    opponentName: 'Emerald City',
+    opponentColor: '#10B981',
+    difficulty: 1,
+    keeperName: 'LUKAS',
+  },
+  {
+    roundName: 'Quarter-Final',
+    opponentName: 'Crimson United',
+    opponentColor: '#EF4444',
+    difficulty: 2,
+    keeperName: 'DE GEA',
+  },
+  {
+    roundName: 'Semi-Final',
+    opponentName: 'Midnight Stealth',
+    opponentColor: '#38BDF8',
+    difficulty: 3,
+    keeperName: 'COURTOIS',
+  },
+  {
+    roundName: 'Grand Final',
+    opponentName: 'Aurelio XI',
+    opponentColor: '#F59E0B',
+    difficulty: 4,
+    keeperName: 'BUFFON',
+  },
+];
+
+export function countTotalCampaignStars(save: SaveData): number {
+  return Object.values(save.levels).reduce((acc, l) => acc + (l?.stars ?? 0), 0);
+}
+
+export function isUnlockSatisfied(
+  unlock: UnlockCondition | undefined,
+  save: SaveData
+): boolean {
+  if (!unlock) return true;
+  if (unlock.type === 'stars') {
+    return countTotalCampaignStars(save) >= unlock.value;
+  }
+  if (unlock.type === 'cup') {
+    return (save.cupTrophies ?? 0) >= unlock.value;
+  }
+  if (unlock.type === 'daily_streak') {
+    const completedCount = Object.values(save.dailyRecords ?? {}).filter(
+      (r) => r.completed
+    ).length;
+    return Math.max(save.dailyStreak ?? 0, completedCount) >= unlock.value;
+  }
+  return true;
+}
 
 export function getPlayerVersion(id?: string): PlayerVersionDef {
   return PLAYER_VERSIONS.find((p) => p.id === id) ?? PLAYER_VERSIONS[0];
@@ -221,4 +562,144 @@ export function getBallVersion(id?: string): BallVersionDef {
 
 export function getPitchTheme(id?: string): PitchThemeDef {
   return PITCH_THEMES.find((p) => p.id === id) ?? PITCH_THEMES[0];
+}
+
+export function getStadiumLightingPreset(
+  id?: string
+): StadiumLightingPresetDef {
+  return (
+    STADIUM_LIGHTING_PRESETS.find((l) => l.id === id) ??
+    STADIUM_LIGHTING_PRESETS[0]
+  );
+}
+
+export const FULL_MATCH_HALF_SECONDS = 180; // 3 minutes per half
+export const FULL_MATCH_TURN_SECONDS = 15;  // 15 seconds per kick
+export const FULL_MATCH_MAX_PAUSES = 5;     // 5 tactical pauses per team
+
+export interface FormationSlotTemplate {
+  role: 'gk' | 'def' | 'mid' | 'fwd';
+  baseX: number;
+  baseZ: number; // Team 1 local coords (+Z = own goal side, 0 = center line)
+}
+
+export const FULL_MATCH_FORMATIONS: Array<{
+  id: FullMatchFormationId;
+  name: string;
+  shapeLabel: string;
+  description: string;
+  slots: FormationSlotTemplate[];
+}> = [
+  {
+    id: 'balanced',
+    name: 'Balanced',
+    shapeLabel: '1-2-2-1',
+    description: 'Two defenders, wide wingers, and a central kickoff striker.',
+    slots: [
+      { role: 'gk', baseX: 0, baseZ: 7.65 },
+      { role: 'def', baseX: -2.25, baseZ: 5.15 },
+      { role: 'def', baseX: 2.25, baseZ: 5.15 },
+      { role: 'mid', baseX: -2.85, baseZ: 2.75 },
+      { role: 'mid', baseX: 2.85, baseZ: 2.75 },
+      { role: 'fwd', baseX: 0, baseZ: 0.95 },
+    ],
+  },
+  {
+    id: 'attack_press',
+    name: 'High Press',
+    shapeLabel: '1-1-2-2',
+    description: 'Pushes two strikers to the center line for aggressive pressing.',
+    slots: [
+      { role: 'gk', baseX: 0, baseZ: 7.55 },
+      { role: 'def', baseX: 0, baseZ: 4.95 },
+      { role: 'mid', baseX: -3.1, baseZ: 2.35 },
+      { role: 'mid', baseX: 3.1, baseZ: 2.35 },
+      { role: 'fwd', baseX: -1.65, baseZ: 0.95 },
+      { role: 'fwd', baseX: 1.65, baseZ: 0.95 },
+    ],
+  },
+  {
+    id: 'deep_block',
+    name: 'Fortress',
+    shapeLabel: '1-3-1-1',
+    description: 'Three-card back wall shielding the goal with a quick counter outlet.',
+    slots: [
+      { role: 'gk', baseX: 0, baseZ: 7.75 },
+      { role: 'def', baseX: -2.75, baseZ: 5.65 },
+      { role: 'def', baseX: 0, baseZ: 5.95 },
+      { role: 'def', baseX: 2.75, baseZ: 5.65 },
+      { role: 'mid', baseX: 0, baseZ: 3.25 },
+      { role: 'fwd', baseX: 0, baseZ: 1.05 },
+    ],
+  },
+  {
+    id: 'diamond',
+    name: 'Diamond',
+    shapeLabel: '1-2-1-2',
+    description: 'Central playmaker linking two wide forwards into the corners.',
+    slots: [
+      { role: 'gk', baseX: 0, baseZ: 7.65 },
+      { role: 'def', baseX: -2.05, baseZ: 5.35 },
+      { role: 'def', baseX: 2.05, baseZ: 5.35 },
+      { role: 'mid', baseX: 0, baseZ: 3.05 },
+      { role: 'fwd', baseX: -2.35, baseZ: 1.1 },
+      { role: 'fwd', baseX: 2.35, baseZ: 1.1 },
+    ],
+  },
+];
+
+export function getFullMatchFormation(id: FullMatchFormationId) {
+  return (
+    FULL_MATCH_FORMATIONS.find((f) => f.id === id) ?? FULL_MATCH_FORMATIONS[0]
+  );
+}
+
+export function buildFullMatchSquad(
+  team: 'p1' | 'p2',
+  formationId: FullMatchFormationId = 'balanced'
+): {
+  starters: FullMatchPlayerSlot[];
+  bench: FullMatchBenchPlayer[];
+} {
+  const formation = getFullMatchFormation(formationId);
+  const mirror = team === 'p1' ? 1 : -1;
+  const angleDeg = team === 'p1' ? 0 : 180;
+
+  const names =
+    team === 'p1'
+      ? ['COURTOIS', 'SALIBA', 'DIAS', 'SAKA', 'BELLINGHAM', 'KAZE']
+      : ['DONNA', 'RUDIGER', 'BASTONI', 'VINICIUS', 'VALVERDE', 'VALEN'];
+  const numbers =
+    team === 'p1' ? [1, 2, 4, 7, 5, 10] : [1, 3, 6, 11, 8, 9];
+
+  const starters: FullMatchPlayerSlot[] = formation.slots.map((slot, idx) => {
+    const bx = Number((slot.baseX * mirror).toFixed(2));
+    const bz = Number((slot.baseZ * mirror).toFixed(2));
+    return {
+      id: `${team}_p${idx}`,
+      name: names[idx],
+      number: numbers[idx],
+      role: slot.role,
+      baseX: bx,
+      baseZ: bz,
+      x: bx,
+      z: bz,
+      angleDeg,
+    };
+  });
+
+  const bench: FullMatchBenchPlayer[] =
+    team === 'p1'
+      ? [
+          { id: 'p1_sub1', name: 'KAITO', number: 14, role: 'mid', traitLabel: 'Playmaker' },
+          { id: 'p1_sub2', name: 'ZIDANE', number: 21, role: 'fwd', traitLabel: 'Finisher' },
+          { id: 'p1_sub3', name: 'HAKIM', number: 19, role: 'def', traitLabel: 'Sweeper' },
+        ]
+      : [
+          { id: 'p2_sub1', name: 'SANTOS', number: 16, role: 'mid', traitLabel: 'Engine' },
+          { id: 'p2_sub2', name: 'AURELIO', number: 20, role: 'fwd', traitLabel: 'Poacher' },
+          { id: 'p2_sub3', name: 'ROMENY', number: 15, role: 'def', traitLabel: 'Stopper' },
+        ];
+
+  return { starters, bench };
 }

@@ -4,8 +4,10 @@ import {
   ReplayFrame,
   ReplayRecording,
   ReplaySpeed,
+  ResolvedWeatherId,
   ShotSetupParams,
   Vec2,
+  WindState,
 } from '../types/game';
 
 const MAX_RECORDING_SECONDS = 8.0;
@@ -26,6 +28,8 @@ export class ReplayController {
     strikerAngle: number;
     ballStart: Vec2;
     shotSetup?: ShotSetupParams;
+    wind?: WindState;
+    weatherId?: ResolvedWeatherId;
   } | null = null;
 
   // Playback state
@@ -43,6 +47,8 @@ export class ReplayController {
     strikerAngle: number;
     ballStart: Vec2;
     shotSetup?: ShotSetupParams;
+    wind?: WindState;
+    weatherId?: ResolvedWeatherId;
   }) {
     this.isRecording = true;
     this.recElapsed = 0;
@@ -51,6 +57,7 @@ export class ReplayController {
     this.recMeta = {
       ...meta,
       ballStart: { ...meta.ballStart },
+      wind: meta.wind ? { ...meta.wind } : undefined,
     };
   }
 
@@ -102,6 +109,8 @@ export class ReplayController {
       ballStart: this.recMeta.ballStart,
       shotSetup: this.recMeta.shotSetup,
       reboundsCount,
+      wind: this.recMeta.wind,
+      weatherId: this.recMeta.weatherId,
     };
 
     this.recordings.unshift(recording);

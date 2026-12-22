@@ -1,4 +1,10 @@
-import { CustomLevelData, SavedShot } from '../types/game';
+import {
+  CustomLevelData,
+  ResolvedWeatherId,
+  SavedShot,
+  ShotTechnique,
+  WindState,
+} from '../types/game';
 
 interface CompactShotPayload {
   v: 1;
@@ -15,6 +21,9 @@ interface CompactShotPayload {
   o: 'goal' | 'miss';
   ol: string;
   rc: number;
+  w?: WindState;
+  wi?: ResolvedWeatherId;
+  tq?: ShotTechnique;
 }
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -59,6 +68,22 @@ export function encodeShotShareCode(
   };
   if (shot.customLevel) {
     payload.c = shot.customLevel;
+  }
+  if (shot.wind) {
+    payload.w = {
+      x: r3(shot.wind.x),
+      z: r3(shot.wind.z),
+      gustStrength: r3(shot.wind.gustStrength),
+      gustPhase: r3(shot.wind.gustPhase),
+      speedKmh: Math.round(shot.wind.speedKmh),
+      angleDeg: Math.round(shot.wind.angleDeg),
+    };
+  }
+  if (shot.weatherId) {
+    payload.wi = shot.weatherId;
+  }
+  if (shot.technique && shot.technique !== 'standard') {
+    payload.tq = shot.technique;
   }
   return `PS3D-${toBase64Url(JSON.stringify(payload))}`;
 }
@@ -114,6 +139,9 @@ export function decodeShotShareCode(rawInput: string): SavedShot | null {
       outcome: parsed.o === 'goal' ? 'goal' : 'miss',
       outcomeLabel: typeof parsed.ol === 'string' ? parsed.ol : 'Shared Shot',
       reboundsCount: typeof parsed.rc === 'number' ? parsed.rc : 0,
+      wind: parsed.w,
+      weatherId: parsed.wi,
+      technique: parsed.tq,
       createdAt: Date.now(),
     };
   } catch {

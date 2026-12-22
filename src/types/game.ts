@@ -1,4 +1,129 @@
-export type GameMode = 'challenge' | 'practice';
+export type GameMode = 'challenge' | 'practice' | 'shootout' | 'cup' | 'daily' | 'full_match';
+
+export type ShotTechnique = 'standard' | 'topspin' | 'knuckle';
+
+export type ShootoutOpponent = 'cpu' | 'p2';
+
+export type ShootoutPhase =
+  | 'KEEPER_SETUP'
+  | 'STRIKER_AIM'
+  | 'SHOOTING'
+  | 'TURN_RESULT'
+  | 'MATCH_OVER';
+
+export interface ShootoutState {
+  opponent: ShootoutOpponent;
+  round: number; // 1..5, 6+ = Sudden Death
+  turn: 'p1' | 'p2';
+  phase: ShootoutPhase;
+  p1Marks: Array<'goal' | 'miss'>;
+  p2Marks: Array<'goal' | 'miss'>;
+  p1Score: number;
+  p2Score: number;
+  winner: 'p1' | 'p2' | null;
+  statusText: string;
+  keeperX: number;
+  keeperZ: number;
+  keeperAngleDeg: number;
+}
+
+export interface CupMatchState {
+  roundIndex: number; // 0 = R16, 1 = QF, 2 = SF, 3 = Final
+  roundName: string;
+  opponentName: string;
+  opponentColor: string;
+  opponentDifficulty: number;
+  kicksPerTeam: number;
+  playerMarks: Array<'goal' | 'miss'>;
+  cpuMarks: Array<'goal' | 'miss'>;
+  playerScore: number;
+  cpuScore: number;
+  turn: 'p1' | 'cpu';
+  phase: 'KEEPER_SETUP' | 'STRIKER_AIM' | 'SHOOTING' | 'ROUND_WIN' | 'ROUND_LOSS' | 'CHAMPION';
+  statusText: string;
+  targetHits: number;
+  totalCupPoints: number;
+}
+
+export interface DailyChallengeRecord {
+  dateKey: string;
+  completed: boolean;
+  bestScore: number;
+  bestRepositions: number;
+  targetHit: boolean;
+  wallPassUsed: boolean;
+}
+
+export type FullMatchOpponent = 'p2' | 'cpu';
+export type FullMatchTacticalMode = 'auto' | 'attack' | 'defend';
+export type FullMatchFormationId = 'balanced' | 'attack_press' | 'deep_block' | 'diamond';
+
+export interface FullMatchPlayerSlot {
+  id: string;
+  name: string;
+  number: number;
+  role: 'gk' | 'def' | 'mid' | 'fwd';
+  baseX: number;
+  baseZ: number;
+  x: number;
+  z: number;
+  angleDeg: number;
+}
+
+export interface FullMatchBenchPlayer {
+  id: string;
+  name: string;
+  number: number;
+  role: 'def' | 'mid' | 'fwd';
+  traitLabel: string;
+}
+
+export interface FullMatchTeamState {
+  name: string;
+  score: number;
+  pausesLeft: number;
+  tacticalMode: FullMatchTacticalMode;
+  resolvedStance: 'attack' | 'defend';
+  formationId: FullMatchFormationId;
+  starters: FullMatchPlayerSlot[];
+  bench: FullMatchBenchPlayer[];
+}
+
+export type FullMatchPhase =
+  | 'AIMING'
+  | 'SHOOTING'
+  | 'POST_SHOT_SHIFT'
+  | 'PAUSED'
+  | 'GOAL_CELEBRATION'
+  | 'HALFTIME'
+  | 'MATCH_OVER';
+
+export interface FullMatchState {
+  opponent: FullMatchOpponent;
+  half: 1 | 2;
+  halfSecondsLeft: number;
+  turnSecondsLeft: number;
+  turn: 'p1' | 'p2';
+  lastKickerTeam: 'p1' | 'p2' | null;
+  activeKickerId: string;
+  pausedByTeam: 'p1' | 'p2' | null;
+  lastGoalTeam: 'p1' | 'p2' | null;
+  winner: 'p1' | 'p2' | 'draw' | null;
+  statusText: string;
+  phase: FullMatchPhase;
+  team1: FullMatchTeamState;
+  team2: FullMatchTeamState;
+}
+
+export interface LocalLeaderboardEntry {
+  id: string;
+  playerName: string;
+  mode: 'daily' | 'cup';
+  score: number;
+  detail: string;
+  dateKey: string;
+  isPlayer: boolean;
+}
 
 export type GameState =
   | 'SELECT_LEVEL'
@@ -43,6 +168,62 @@ export interface GoalBlockerPanel {
   preset?: GoalBlockerPreset;
 }
 
+export type WeatherModeId = 'dynamic' | 'clear' | 'breezy' | 'rain' | 'storm';
+export type ResolvedWeatherId = 'clear' | 'breezy' | 'rain' | 'storm';
+
+export type StadiumLightingId =
+  | 'daylight'
+  | 'golden_hour'
+  | 'floodlight_night'
+  | 'twilight_derby'
+  | 'overcast_studio';
+
+export interface WindState {
+  /** Base horizontal wind acceleration in world XZ (m/s^2) */
+  x: number;
+  z: number;
+  /** Dynamic gust wave modulation amplitude (0..1) */
+  gustStrength: number;
+  /** Deterministic phase offset so preview, live physics & replay match */
+  gustPhase: number;
+  /** Display speed in km/h (0..38) */
+  speedKmh: number;
+  /** Compass blow direction in degrees (0 = toward goal -Z, +90 = +X right) */
+  angleDeg: number;
+}
+
+export interface StadiumLightingPresetDef {
+  id: StadiumLightingId;
+  name: string;
+  subtitle: string;
+  swatchHex: string;
+  accentHex: string;
+  skyHex: number;
+  fogHex: number;
+  fogNear: number;
+  fogFar: number;
+  hemiSkyHex: number;
+  hemiGroundHex: number;
+  hemiIntensity: number;
+  keyHex: number;
+  keyIntensity: number;
+  keyPos: [number, number, number];
+  rimHex: number;
+  rimIntensity: number;
+  rimPos: [number, number, number];
+  envIntensity: number;
+  exposureBase: number;
+  floodlightIntensity: number;
+  floodlightHex: number;
+  lampEmissiveIntensity: number;
+}
+
+export interface UnlockCondition {
+  type: 'stars' | 'cup' | 'daily_streak';
+  value: number;
+  label: string;
+}
+
 export interface PitchThemeDef {
   id: string;
   name: string;
@@ -54,6 +235,7 @@ export interface PitchThemeDef {
   borderEnd: string;
   lineColor: string;
   badgeColor: string;
+  unlock?: UnlockCondition;
 }
 
 export interface Vec2 {
@@ -87,6 +269,7 @@ export interface PlayerVersionDef {
   textColor?: string;
   badgeText: string;
   pattern: JerseyPattern;
+  unlock?: UnlockCondition;
 }
 
 export type BallPattern =
@@ -106,6 +289,22 @@ export interface BallVersionDef {
   secondaryHex: string;
   roughness: number;
   metalness: number;
+  unlock?: UnlockCondition;
+}
+
+export interface ObstacleMotionDef {
+  axis: 'x';
+  range: number;
+  speed: number;
+  phase?: number;
+}
+
+export interface GoalTargetDef {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  bonusPoints: number;
 }
 
 export interface ObstacleCardDef {
@@ -115,8 +314,9 @@ export interface ObstacleCardDef {
   angleDeg: number; // 0 = faces -Z/+Z, positive rotates CCW around Y
   number: number;
   name: string;
-  role: 'defender' | 'keeper' | 'board';
-  teamColor?: 'red' | 'amber' | 'slate';
+  role: 'defender' | 'keeper' | 'board' | 'teammate';
+  teamColor?: 'red' | 'amber' | 'slate' | 'teal' | 'blue';
+  motion?: ObstacleMotionDef;
 }
 
 export interface LevelData {
@@ -129,9 +329,11 @@ export interface LevelData {
   obstacles: ObstacleCardDef[];
   sideRails: boolean; // True = cushioned side walls for ricochet levels; False = open touchlines (out-of-bounds)
   goalBlocker?: GoalBlockerPreset;
+  goalTargets?: GoalTargetDef[];
   hint: string;
   isCustom?: boolean;
   customId?: string;
+  isDaily?: boolean;
   /** Verified reference solution used for QA and optional Practice guide */
   verifiedShot: {
     strikerX: number;
@@ -160,18 +362,25 @@ export interface BallBody {
   vy: number;
   vz: number;
   spinY: number; // Magnus curve spin (+ = curves right of travel, - = curves left)
+  technique?: ShotTechnique;
+  dipSpin?: number;
+  knucklePhase?: number;
 }
 
 export interface CardCollider {
   id: string;
   x: number;
   z: number;
+  baseX: number;
+  baseZ: number;
   angle: number; // radians
   halfW: number;
   halfD: number;
   height: number; // 3D vertical clearance height
   restitution: number;
-  role: 'defender' | 'keeper' | 'board';
+  role: 'defender' | 'keeper' | 'board' | 'teammate';
+  motion?: ObstacleMotionDef;
+  diveX: number;
   hitFlash: number; // transient visual wobble intensity
   tiltX: number;
   tiltZ: number;
@@ -180,13 +389,22 @@ export interface CardCollider {
 }
 
 export interface PhysicsEvent {
-  type: 'card_hit' | 'post_hit' | 'rail_hit' | 'blocker_hit' | 'goal' | 'out_of_bounds';
+  type:
+    | 'card_hit'
+    | 'teammate_pass'
+    | 'target_hit'
+    | 'post_hit'
+    | 'rail_hit'
+    | 'blocker_hit'
+    | 'goal'
+    | 'out_of_bounds';
   x: number;
   y: number;
   z: number;
   speed: number;
   reason?: string;
   obstacleId?: string;
+  bonusPoints?: number;
 }
 
 export interface ReplayFrame {
@@ -205,7 +423,7 @@ export interface ReplayFrame {
   strikerTilt: number;
   strikerLunge: number;
   netShake: number;
-  obstacleTilts: Array<{ tiltX: number; tiltZ: number }>;
+  obstacleTilts: Array<{ tiltX: number; tiltZ: number; x?: number; z?: number }>;
 }
 
 export interface ShotSetupParams {
@@ -218,6 +436,9 @@ export interface ShotSetupParams {
   power: number; // 0..1
   playerId: string;
   ballId: string;
+  wind?: WindState;
+  weatherId?: ResolvedWeatherId;
+  technique?: ShotTechnique;
 }
 
 export interface SavedShot extends ShotSetupParams {
@@ -244,6 +465,8 @@ export interface ReplayRecording {
   ballStart: Vec2;
   shotSetup?: ShotSetupParams;
   reboundsCount?: number;
+  wind?: WindState;
+  weatherId?: ResolvedWeatherId;
 }
 
 export interface TrajectoryResult {
@@ -268,8 +491,18 @@ export type SaveData = {
   selectedBallId: string;
   selectedPitchId: string;
   lightingLevel: number;
+  selectedLightingPresetId: StadiumLightingId;
+  selectedWeatherId: WeatherModeId;
   customLevels: CustomLevelData[];
   savedShots: SavedShot[];
+  cupTrophies: number;
+  bestCupScore: number;
+  dailyStreak: number;
+  lastDailyCompletedDate: string | null;
+  dailyRecords: Record<string, DailyChallengeRecord>;
+  leaderboard: LocalLeaderboardEntry[];
+  totalTargetsHit: number;
+  totalWallPasses: number;
 };
 
 // Pitch and tabletop physical dimensions (1 unit ~ 10 cm)
