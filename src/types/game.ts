@@ -219,7 +219,7 @@ export interface StadiumLightingPresetDef {
 }
 
 export interface UnlockCondition {
-  type: 'stars' | 'cup' | 'daily_streak';
+  type: 'stars' | 'cup' | 'daily_streak' | 'shop' | 'event' | 'checkin';
   value: number;
   label: string;
 }
@@ -487,6 +487,7 @@ export type SaveData = {
   unlockedLevel: number;
   levels: Record<number, LevelProgress>;
   soundMuted: boolean;
+  hapticsEnabled?: boolean;
   selectedPlayerId: string;
   selectedBallId: string;
   selectedPitchId: string;
@@ -503,13 +504,21 @@ export type SaveData = {
   leaderboard: LocalLeaderboardEntry[];
   totalTargetsHit: number;
   totalWallPasses: number;
+  points: number;
+  totalGoalsScored: number;
+  ownedItemIds: string[];
+  checkInStreak: number;
+  lastCheckInDate: string | null;
+  claimedCheckInDays: number[];
+  claimedEventIds: string[];
+  giftBoxCount: number;
 };
 
-// Pitch and tabletop physical dimensions (1 unit ~ 10 cm)
-export const PITCH_WIDTH = 11.4;
-export const PITCH_LENGTH = 17.2;
-export const MAT_BORDER_X = 1.25;
-export const MAT_BORDER_Z = 1.45;
+// Pitch and tabletop physical dimensions (1 unit ~ 10 cm, expanded +50% twice)
+export const PITCH_WIDTH = 25.65;
+export const PITCH_LENGTH = 38.7;
+export const MAT_BORDER_X = 2.2;
+export const MAT_BORDER_Z = 2.4;
 export const MAT_WIDTH = PITCH_WIDTH + MAT_BORDER_X * 2;
 export const MAT_LENGTH = PITCH_LENGTH + MAT_BORDER_Z * 2;
 export const MAT_TOP_Y = 0.018;
@@ -543,9 +552,9 @@ export const MAX_REPOSITIONS = 3;
 export const FIXED_DT = 1 / 120;
 export const GRAVITY = 15.5;
 export const AIR_DRAG = 0.26;
-export const MAX_SHOT_SPEED = 24.5;
+export const MAX_SHOT_SPEED = 36.5;
 export const MIN_SHOT_SPEED = 5.5;
-export const ROLLING_FRICTION = 1.05;
+export const ROLLING_FRICTION = 0.76;
 export const SPIN_DECAY = 0.72;
 export const MAGNUS_COEFF = 0.44;
 export const MAX_SPIN = 6.2;

@@ -11,6 +11,7 @@ import {
   UnlockCondition,
   WeatherModeId,
 } from '../types/game';
+import { getFo4PlayerById, toFo4PlayerVersionDef } from './fo4Catalog';
 
 export const DEFAULT_LIGHTING_LEVEL = 0.78;
 export const DEFAULT_LIGHTING_PRESET_ID: StadiumLightingId = 'daylight';
@@ -272,6 +273,40 @@ export const PITCH_THEMES: PitchThemeDef[] = [
       label: 'Win 1 Knockout Cup',
     },
   },
+  {
+    id: 'imperial_stadium',
+    name: 'Imperial Stadium',
+    subtitle: 'Mặt sân hoàng gia viền vàng ánh kim độc quyền cửa hàng',
+    stripeDark: '#134E4A',
+    stripeLight: '#0F766E',
+    borderStart: '#854D0E',
+    borderMid: '#CA8A04',
+    borderEnd: '#713F12',
+    lineColor: 'rgba(254, 249, 195, 0.94)',
+    badgeColor: '#CA8A04',
+    unlock: {
+      type: 'shop',
+      value: 450,
+      label: 'Cửa hàng · 450 Xu',
+    },
+  },
+  {
+    id: 'sakura_twilight',
+    name: 'Sakura Twilight',
+    subtitle: 'Sân đấu đêm Nhật Bản viền hồng anh đào sự kiện',
+    stripeDark: '#1E3A5F',
+    stripeLight: '#264975',
+    borderStart: '#9D174D',
+    borderMid: '#DB2777',
+    borderEnd: '#831843',
+    lineColor: 'rgba(253, 242, 248, 0.92)',
+    badgeColor: '#DB2777',
+    unlock: {
+      type: 'event',
+      value: 1,
+      label: 'Sự kiện · Chuỗi Bàn Thắng',
+    },
+  },
 ];
 
 export const PLAYER_VERSIONS: PlayerVersionDef[] = [
@@ -399,6 +434,74 @@ export const PLAYER_VERSIONS: PlayerVersionDef[] = [
       label: 'Win 1 Knockout Cup',
     },
   },
+  {
+    id: 'nova_shop_10',
+    name: 'NOVA',
+    number: 10,
+    versionLabel: 'V10 · Shop Edition',
+    teamLabel: 'SKY BLUE FC',
+    primaryColor: '#0284C7',
+    secondaryColor: '#0C4A6E',
+    accentColor: '#38BDF8',
+    badgeText: 'NV',
+    pattern: 'sash',
+    unlock: {
+      type: 'shop',
+      value: 400,
+      label: 'Cửa hàng · 400 Xu',
+    },
+  },
+  {
+    id: 'solaris_event_9',
+    name: 'SOLARIS',
+    number: 9,
+    versionLabel: 'V11 · Event Striker',
+    teamLabel: 'BLAZE XI',
+    primaryColor: '#EA580C',
+    secondaryColor: '#7C2D12',
+    accentColor: '#FDE047',
+    badgeText: 'SL',
+    pattern: 'chevron',
+    unlock: {
+      type: 'event',
+      value: 1,
+      label: 'Sự kiện · Thử Thách Sút Xoáy',
+    },
+  },
+  {
+    id: 'phantom_checkin_7',
+    name: 'PHANTOM',
+    number: 7,
+    versionLabel: 'V12 · Check-in Legend',
+    teamLabel: 'SEVEN STAR',
+    primaryColor: '#4C1D95',
+    secondaryColor: '#1E1B4B',
+    accentColor: '#F59E0B',
+    badgeText: 'P7',
+    pattern: 'stripes',
+    unlock: {
+      type: 'checkin',
+      value: 7,
+      label: 'Điểm danh · Ngày 7',
+    },
+  },
+  {
+    id: 'cyclone_event_11',
+    name: 'CYCLONE',
+    number: 11,
+    versionLabel: 'V13 · Cyber Storm',
+    teamLabel: 'STORM CLUB',
+    primaryColor: '#0F766E',
+    secondaryColor: '#042F2E',
+    accentColor: '#2DD4BF',
+    badgeText: 'CY',
+    pattern: 'hoops',
+    unlock: {
+      type: 'event',
+      value: 1,
+      label: 'Sự kiện · Vua Xạ Thủ',
+    },
+  },
 ];
 
 export const BALL_VERSIONS: BallVersionDef[] = [
@@ -489,6 +592,70 @@ export const BALL_VERSIONS: BallVersionDef[] = [
       label: 'Win 1 Knockout Cup',
     },
   },
+  {
+    id: 'plasma_curve_ball',
+    name: 'Plasma Curve',
+    versionLabel: 'V8 · Shop Edition',
+    description: 'Quả bóng xanh dương điện tử độ tương phản cao từ cửa hàng.',
+    pattern: 'match_pro',
+    primaryHex: '#0F172A',
+    secondaryHex: '#38BDF8',
+    roughness: 0.25,
+    metalness: 0.35,
+    unlock: {
+      type: 'shop',
+      value: 320,
+      label: 'Cửa hàng · 320 Xu',
+    },
+  },
+  {
+    id: 'meteor_gold_ball',
+    name: 'Meteor Gold',
+    versionLabel: 'V9 · Check-in Day 5',
+    description: 'Quả bóng sao băng vàng đồng tặng riêng cho người điểm danh 5 ngày.',
+    pattern: 'gold',
+    primaryHex: '#FEF08A',
+    secondaryHex: '#B45309',
+    roughness: 0.22,
+    metalness: 0.58,
+    unlock: {
+      type: 'checkin',
+      value: 5,
+      label: 'Điểm danh · Ngày 5',
+    },
+  },
+  {
+    id: 'dragon_core_ball',
+    name: 'Dragon Core',
+    versionLabel: 'V10 · Event Exclusive',
+    description: 'Quả bóng rồng lửa đỏ thẫm — phần thưởng hoàn thành sự kiện ghi bàn.',
+    pattern: 'crimson',
+    primaryHex: '#7F1D1D',
+    secondaryHex: '#FB923C',
+    roughness: 0.3,
+    metalness: 0.32,
+    unlock: {
+      type: 'event',
+      value: 1,
+      label: 'Sự kiện · Khởi Động Mùa Giải',
+    },
+  },
+  {
+    id: 'emerald_comet_ball',
+    name: 'Emerald Comet',
+    versionLabel: 'V11 · Event Exclusive',
+    description: 'Quả bóng sao chổi ngọc lục bảo từ sự kiện phối hợp 1-2.',
+    pattern: 'origami',
+    primaryHex: '#D1FAE5',
+    secondaryHex: '#059669',
+    roughness: 0.38,
+    metalness: 0.2,
+    unlock: {
+      type: 'event',
+      value: 1,
+      label: 'Sự kiện · Phối Hợp Tiki-Taka',
+    },
+  },
 ];
 
 export const CUP_BRACKET_ROUNDS: Array<{
@@ -534,8 +701,12 @@ export function countTotalCampaignStars(save: SaveData): number {
 
 export function isUnlockSatisfied(
   unlock: UnlockCondition | undefined,
-  save: SaveData
+  save: SaveData,
+  itemId?: string
 ): boolean {
+  if (itemId && Array.isArray(save.ownedItemIds) && save.ownedItemIds.includes(itemId)) {
+    return true;
+  }
   if (!unlock) return true;
   if (unlock.type === 'stars') {
     return countTotalCampaignStars(save) >= unlock.value;
@@ -549,11 +720,18 @@ export function isUnlockSatisfied(
     ).length;
     return Math.max(save.dailyStreak ?? 0, completedCount) >= unlock.value;
   }
+  if (unlock.type === 'shop' || unlock.type === 'event' || unlock.type === 'checkin') {
+    return Boolean(itemId && save.ownedItemIds?.includes(itemId));
+  }
   return true;
 }
 
 export function getPlayerVersion(id?: string): PlayerVersionDef {
-  return PLAYER_VERSIONS.find((p) => p.id === id) ?? PLAYER_VERSIONS[0];
+  const original = PLAYER_VERSIONS.find((p) => p.id === id);
+  if (original) return original;
+  const fo4 = getFo4PlayerById(id);
+  if (fo4) return toFo4PlayerVersionDef(fo4);
+  return PLAYER_VERSIONS[0];
 }
 
 export function getBallVersion(id?: string): BallVersionDef {
@@ -596,12 +774,12 @@ export const FULL_MATCH_FORMATIONS: Array<{
     shapeLabel: '1-2-2-1',
     description: 'Two defenders, wide wingers, and a central kickoff striker.',
     slots: [
-      { role: 'gk', baseX: 0, baseZ: 7.65 },
-      { role: 'def', baseX: -2.25, baseZ: 5.15 },
-      { role: 'def', baseX: 2.25, baseZ: 5.15 },
-      { role: 'mid', baseX: -2.85, baseZ: 2.75 },
-      { role: 'mid', baseX: 2.85, baseZ: 2.75 },
-      { role: 'fwd', baseX: 0, baseZ: 0.95 },
+      { role: 'gk', baseX: 0, baseZ: 18.4 },
+      { role: 'def', baseX: -5.0, baseZ: 11.6 },
+      { role: 'def', baseX: 5.0, baseZ: 11.6 },
+      { role: 'mid', baseX: -6.4, baseZ: 6.15 },
+      { role: 'mid', baseX: 6.4, baseZ: 6.15 },
+      { role: 'fwd', baseX: 0, baseZ: 2.0 },
     ],
   },
   {
@@ -610,12 +788,12 @@ export const FULL_MATCH_FORMATIONS: Array<{
     shapeLabel: '1-1-2-2',
     description: 'Pushes two strikers to the center line for aggressive pressing.',
     slots: [
-      { role: 'gk', baseX: 0, baseZ: 7.55 },
-      { role: 'def', baseX: 0, baseZ: 4.95 },
-      { role: 'mid', baseX: -3.1, baseZ: 2.35 },
-      { role: 'mid', baseX: 3.1, baseZ: 2.35 },
-      { role: 'fwd', baseX: -1.65, baseZ: 0.95 },
-      { role: 'fwd', baseX: 1.65, baseZ: 0.95 },
+      { role: 'gk', baseX: 0, baseZ: 18.25 },
+      { role: 'def', baseX: 0, baseZ: 11.1 },
+      { role: 'mid', baseX: -7.0, baseZ: 5.3 },
+      { role: 'mid', baseX: 7.0, baseZ: 5.3 },
+      { role: 'fwd', baseX: -3.65, baseZ: 2.1 },
+      { role: 'fwd', baseX: 3.65, baseZ: 2.1 },
     ],
   },
   {
@@ -624,12 +802,12 @@ export const FULL_MATCH_FORMATIONS: Array<{
     shapeLabel: '1-3-1-1',
     description: 'Three-card back wall shielding the goal with a quick counter outlet.',
     slots: [
-      { role: 'gk', baseX: 0, baseZ: 7.75 },
-      { role: 'def', baseX: -2.75, baseZ: 5.65 },
-      { role: 'def', baseX: 0, baseZ: 5.95 },
-      { role: 'def', baseX: 2.75, baseZ: 5.65 },
-      { role: 'mid', baseX: 0, baseZ: 3.25 },
-      { role: 'fwd', baseX: 0, baseZ: 1.05 },
+      { role: 'gk', baseX: 0, baseZ: 18.5 },
+      { role: 'def', baseX: -6.15, baseZ: 12.7 },
+      { role: 'def', baseX: 0, baseZ: 13.35 },
+      { role: 'def', baseX: 6.15, baseZ: 12.7 },
+      { role: 'mid', baseX: 0, baseZ: 7.25 },
+      { role: 'fwd', baseX: 0, baseZ: 2.25 },
     ],
   },
   {
@@ -638,12 +816,12 @@ export const FULL_MATCH_FORMATIONS: Array<{
     shapeLabel: '1-2-1-2',
     description: 'Central playmaker linking two wide forwards into the corners.',
     slots: [
-      { role: 'gk', baseX: 0, baseZ: 7.65 },
-      { role: 'def', baseX: -2.05, baseZ: 5.35 },
-      { role: 'def', baseX: 2.05, baseZ: 5.35 },
-      { role: 'mid', baseX: 0, baseZ: 3.05 },
-      { role: 'fwd', baseX: -2.35, baseZ: 1.1 },
-      { role: 'fwd', baseX: 2.35, baseZ: 1.1 },
+      { role: 'gk', baseX: 0, baseZ: 18.4 },
+      { role: 'def', baseX: -4.6, baseZ: 12.0 },
+      { role: 'def', baseX: 4.6, baseZ: 12.0 },
+      { role: 'mid', baseX: 0, baseZ: 6.8 },
+      { role: 'fwd', baseX: -5.25, baseZ: 2.45 },
+      { role: 'fwd', baseX: 5.25, baseZ: 2.45 },
     ],
   },
 ];

@@ -27,6 +27,56 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'save-stage-thumbnails-endpoint',
+        apply: 'serve',
+        configureServer(server) {
+          server.middlewares.use('/api/save-stage-thumbnail', (req, res, next) => {
+            if (req.method !== 'POST') {
+              next();
+              return;
+            }
+            let body = '';
+            req.on('data', (chunk) => {
+              body += chunk;
+              if (body.length > 8_000_000) {
+                req.destroy();
+              }
+            });
+            req.on('end', () => {
+              try {
+                const parsed = JSON.parse(body || '{}') as {
+                  levelId?: number;
+                  dataUrl?: string;
+                };
+                const id = Number(parsed.levelId);
+                const dataUrl = String(parsed.dataUrl || '');
+                if (!Number.isInteger(id) || id < 1 || id > 80) {
+                  res.statusCode = 400;
+                  res.end(JSON.stringify({ok: false, error: 'Invalid levelId'}));
+                  return;
+                }
+                const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+                if (!match) {
+                  res.statusCode = 400;
+                  res.end(JSON.stringify({ok: false, error: 'Invalid JPEG dataUrl'}));
+                  return;
+                }
+                const outDir = path.resolve(__dirname, 'public/assets/stages');
+                fs.mkdirSync(outDir, {recursive: true});
+                const fileName = `stage_${String(id).padStart(2, '0')}.jpg`;
+                const outPath = path.join(outDir, fileName);
+                fs.writeFileSync(outPath, Buffer.from(match[1], 'base64'));
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ok: true, path: `/assets/stages/${fileName}`}));
+              } catch (err) {
+                res.statusCode = 500;
+                res.end(JSON.stringify({ok: false, error: String(err)}));
+              }
+            });
+          });
+        },
+      },
     ],
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
@@ -40,6 +90,9 @@ export default defineConfig(() => {
       },
     },
     server: {
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

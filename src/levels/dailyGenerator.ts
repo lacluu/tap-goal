@@ -94,7 +94,7 @@ export function generateDailyChallenge(dateKey = getTodayDateKey()): DailyChalle
     });
   }
 
-  // Include either a Teammate 1-2 card or an angled Bank Board
+  // Include a Teammate 1-2 pass option (no in-pitch rebound barrier blocks)
   if (rng() > 0.42) {
     const tmSide = ballX > 0 ? -1 : 1;
     obstacles.push({
@@ -106,18 +106,6 @@ export function generateDailyChallenge(dateKey = getTodayDateKey()): DailyChalle
       name: 'KAITO',
       role: 'teammate',
       teamColor: 'teal',
-    });
-  } else {
-    const boardSide = rng() > 0.5 ? 1 : -1;
-    obstacles.push({
-      id: 'daily_board',
-      x: Number((boardSide * 3.45).toFixed(2)),
-      z: Number((-2.4 - rng() * 1.0).toFixed(2)),
-      angleDeg: boardSide * -70,
-      number: 0,
-      name: 'BOARD',
-      role: 'board',
-      teamColor: 'amber',
     });
   }
 

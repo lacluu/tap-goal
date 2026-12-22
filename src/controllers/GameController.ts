@@ -79,6 +79,21 @@ import {
   computeLoftRatioFromDistance,
 } from '../types/game';
 import { buildShotShareUrl, decodeShotShareCode } from '../utils/shotShare';
+import { TSUBASA_PLAYERS } from '../tsubasa/characters';
+import { getSkillEffectSpec } from '../tsubasa/effectsSpec';
+import {
+  FormationSlot,
+  SavedFormations,
+  loadSavedFormations,
+} from '../tsubasa/formations';
+import {
+  TSUBASA_3D_MAX_TURNS,
+  Tsubasa3DActionKind,
+  Tsubasa3DMatchSnapshot,
+  TsubasaCameraChoice,
+  createInitialTsubasa3DSnapshot,
+} from '../tsubasa/tsubasa3dTypes';
+import { TsubasaPlayerDef, TsubasaSkillDef } from '../tsubasa/types';
 import { BallController } from './BallController';
 import { CameraController } from './CameraController';
 import { PaperPlayerController } from './PaperPlayerController';
@@ -194,7 +209,7 @@ export class GameController {
   private shotTargetsHit = 0;
   private shotWallPasses = 0;
   private dailyDateKey = '';
-  private cupKeeperPose = { x: 0, z: -7.65, angleDeg: 0 };
+  private cupKeeperPose = { x: 0, z: TARGET_GOAL_Z + 0.95, angleDeg: 0 };
 
   // Map Designer state
   private editorDraft: EditorDraft | null = null;
@@ -239,6 +254,39 @@ export class GameController {
   private onSaveDataChange?: (save: SaveData) => void;
   private onWebglError?: () => void;
 
+  // --- Isolated 3D Captain Tsubasa AI vs AI Spectator Mode ---
+  private tsubasa3DActive = false;
+  private tsubasa3DSnapshot: Tsubasa3DMatchSnapshot = createInitialTsubasa3DSnapshot();
+  private tsubasa3DListeners = new Set<(snap: Tsubasa3DMatchSnapshot) => void>();
+  private tsubasa3DFm: FullMatchState | null = null;
+  private tsubasa3DSlotMeta = new Map<
+    string,
+    {
+      tsubasaId: string;
+      team: 'p1' | 'p2';
+      jerseyPrimary: string;
+      jerseyAccent: string;
+      textColor: string;
+    }
+  >();
+  private tsubasa3DBallSpot = { x: 0, z: 0 };
+  private tsubasa3DLastTouchTeam: 'p1' | 'p2' = 'p1';
+  private tsubasa3DPendingLaunch: {
+    angleRad: number;
+    sx: number;
+    sz: number;
+    power: number;
+    loftRatio: number;
+    technique: ShotTechnique;
+    skill?: TsubasaSkillDef;
+    player?: TsubasaPlayerDef;
+    actionKind: Tsubasa3DActionKind;
+    commentary: string;
+  } | null = null;
+  private tsubasa3DAdvanceTimer: number | null = null;
+  private tsubasa3DLogSeq = 0;
+  private tsubasa3DForceSkillNext = false;
+
   constructor(
     private readonly container: HTMLElement,
     callbacks: {
@@ -255,6 +303,7 @@ export class GameController {
 
     const save = this.storageManager.load();
     this.audioManager.setMuted(save.soundMuted);
+    this.audioManager.setHapticsEnabled(save.hapticsEnabled !== false);
   }
 
   init(): boolean {
@@ -296,6 +345,11 @@ export class GameController {
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.container.appendChild(this.renderer.domElement);
+    this.renderer.domElement.addEventListener(
+      'pointerdown',
+      () => this.audioManager.unlock(),
+      { passive: true }
+    );
 
     this.maxAnisotropy = Math.min(
       8,
@@ -305,7 +359,7 @@ export class GameController {
     // Scene & Studio Environment
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xcfd4dc);
-    this.scene.fog = new THREE.Fog(0xcfd4dc, 34, 72);
+    this.scene.fog = null;
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -332,27 +386,27 @@ export class GameController {
     this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(0xfff4e2, 1.42);
-    this.keyLight.position.set(11.5, 19.5, 12.5);
+    this.keyLight.position.set(24.0, 40.0, 26.0);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.width = 2048;
     this.keyLight.shadow.mapSize.height = 2048;
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 52;
-    this.keyLight.shadow.camera.left = -18;
-    this.keyLight.shadow.camera.right = 18;
-    this.keyLight.shadow.camera.top = 18;
-    this.keyLight.shadow.camera.bottom = -18;
+    this.keyLight.shadow.camera.far = 132;
+    this.keyLight.shadow.camera.left = -44;
+    this.keyLight.shadow.camera.right = 44;
+    this.keyLight.shadow.camera.top = 44;
+    this.keyLight.shadow.camera.bottom = -44;
     this.keyLight.shadow.bias = -0.0004;
     this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
 
     this.rimLight = new THREE.DirectionalLight(0xdbeafe, 0.46);
-    this.rimLight.position.set(-12, 10, -14);
+    this.rimLight.position.set(-26, 20, -30);
     this.scene.add(this.rimLight);
 
     // Tabletop floor & printed pitch mat
     const carpetTex = createCarpetTexture(this.maxAnisotropy);
-    const floorGeo = new THREE.PlaneGeometry(88, 88);
+    const floorGeo = new THREE.PlaneGeometry(200, 200);
     floorGeo.rotateX(-Math.PI / 2);
     const floorMat = new THREE.MeshStandardMaterial({
       map: carpetTex,
@@ -623,13 +677,17 @@ export class GameController {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
 
+    if (this.tsubasa3DActive) {
+      return;
+    }
+
     const snap = this.stateManager.getSnapshot();
     const isKeeperSetupPhase =
       (snap.mode === 'shootout' && snap.shootout?.phase === 'KEEPER_SETUP') ||
       (snap.mode === 'cup' && snap.cup?.phase === 'KEEPER_SETUP');
     if (isKeeperSetupPhase) {
       const hit = this.cameraController.raycastPitch(e.clientX, e.clientY);
-      if (hit && hit.z <= -4.4 && hit.z >= -8.35 && Math.abs(hit.x) <= 2.3) {
+      if (hit && hit.z <= TARGET_GOAL_Z + 4.2 && hit.z >= TARGET_GOAL_Z + 0.25 && Math.abs(hit.x) <= 2.3) {
         this.pointerDraggingKeeper = true;
         this.cameraController.setEnabled(false);
         if (snap.mode === 'cup') {
@@ -966,7 +1024,7 @@ export class GameController {
         (snap.mode === 'cup' && snap.cup?.phase === 'KEEPER_SETUP')
       ) {
         const hit = this.cameraController.raycastPitch(e.clientX, e.clientY);
-        if (hit && hit.z <= -4.4 && hit.z >= -8.35 && Math.abs(hit.x) <= 2.3) {
+        if (hit && hit.z <= TARGET_GOAL_Z + 4.2 && hit.z >= TARGET_GOAL_Z + 0.25 && Math.abs(hit.x) <= 2.3) {
           if (snap.mode === 'cup') {
             this.setCupKeeperPose(hit.x, hit.z, this.cupKeeperPose.angleDeg);
           } else if (snap.shootout) {
@@ -1072,6 +1130,10 @@ export class GameController {
       window.clearTimeout(this.cpuTurnTimeout);
       this.cpuTurnTimeout = null;
     }
+    if (this.tsubasa3DAdvanceTimer !== null) {
+      window.clearTimeout(this.tsubasa3DAdvanceTimer);
+      this.tsubasa3DAdvanceTimer = null;
+    }
   }
 
   private clearBallTrail() {
@@ -1154,7 +1216,7 @@ export class GameController {
 
     const initKeeperX =
       opponent === 'cpu' ? Number(((Math.random() - 0.5) * 1.4).toFixed(2)) : 0;
-    const initKeeperZ = -7.65;
+    const initKeeperZ = TARGET_GOAL_Z + 0.95;
     const initKeeperAngle = 0;
 
     const lvl = this.buildShootoutLevel(
@@ -1315,7 +1377,7 @@ export class GameController {
         latest.opponent === 'cpu' && nextTurn === 'p1'
           ? Number(((Math.random() - 0.5) * 1.6).toFixed(2))
           : 0;
-      const nextKeeperZ = -7.65;
+      const nextKeeperZ = TARGET_GOAL_Z + 0.95;
       const nextKeeperAngle =
         latest.opponent === 'cpu' && nextTurn === 'p1'
           ? Math.round((Math.random() - 0.5) * 18)
@@ -1364,7 +1426,7 @@ export class GameController {
       obstacles.push({
         id: 'cup_gk',
         x: 0,
-        z: -7.65,
+        z: TARGET_GOAL_Z + 0.95,
         angleDeg: 0,
         number: 1,
         name: def.keeperName,
@@ -1465,7 +1527,7 @@ export class GameController {
 
     const clampedRound = Math.max(0, Math.min(CUP_BRACKET_ROUNDS.length - 1, roundIndex));
     const def = CUP_BRACKET_ROUNDS[clampedRound];
-    this.cupKeeperPose = { x: 0, z: -7.65, angleDeg: 0 };
+    this.cupKeeperPose = { x: 0, z: TARGET_GOAL_Z + 0.95, angleDeg: 0 };
 
     const lvl = this.buildCupRoundLevel(clampedRound, 'p1');
     this.currentLevel = lvl;
@@ -1659,7 +1721,7 @@ export class GameController {
         return;
       }
       const nextTurn: 'p1' | 'cpu' = latest.turn === 'p1' ? 'cpu' : 'p1';
-      this.cupKeeperPose = { x: 0, z: -7.65, angleDeg: 0 };
+      this.cupKeeperPose = { x: 0, z: TARGET_GOAL_Z + 0.95, angleDeg: 0 };
       const lvl = this.buildCupRoundLevel(latest.roundIndex, nextTurn);
       this.currentLevel = lvl;
       this.colliders = this.levelManager.buildCollidersForLevel(lvl);
@@ -1784,6 +1846,120 @@ export class GameController {
 
   getCurrentLevel(): LevelData {
     return this.currentLevel;
+  }
+
+  /**
+   * Captures a genuine 3D screenshot of any campaign stage (1..80) directly from the live
+   * Three.js scene and restores the active level/camera/HUD markers immediately afterward.
+   */
+  captureStageThumbnail(levelId: number, width = 640, height = 400): string | null {
+    if (!this.renderer || !this.scene || !this.cameraController) return null;
+    const lvl = this.levelManager.getLevel(levelId);
+    if (!lvl) return null;
+
+    // Snapshot live state so we leave the player's session untouched
+    const prevLevel = this.currentLevel;
+    const prevGoalBlockers = this.goalBlockers;
+    const prevBall = {
+      x: this.ballBody.x,
+      y: this.ballBody.y,
+      z: this.ballBody.z,
+      vx: this.ballBody.vx,
+      vy: this.ballBody.vy,
+      vz: this.ballBody.vz,
+    };
+    const prevBallRot = this.ballController.getSphereRotation();
+    const prevRailsVisible = this.sideRailsGroup.visible;
+    const prevPlacementVisible = this.placementZoneRing.visible;
+    const prevTrajVisible = this.trajectoryDotsMesh.visible;
+    const prevTrailVisible = this.ballTrailMesh.visible;
+    const prevConfettiVisible = this.confettiMesh.visible;
+    const prevStrikerVisible = this.playerController.strikerRig.root.visible;
+
+    const prevObsPositions = this.playerController.getObstacleVisualPositions();
+    const snapCam = new THREE.PerspectiveCamera(44, width / height, 0.2, 340);
+
+    // Frame the ball start, defenders/keepers, and target goal cleanly in 16:10
+    const focusX = THREE.MathUtils.clamp(lvl.ballStart.x * 0.28, -2.2, 2.2);
+    const camZ = Math.max(10.5, lvl.ballStart.z + 8.6);
+    const camX = focusX + (lvl.ballStart.x >= 0 ? -3.0 : 3.0);
+    snapCam.position.set(camX, 11.4, camZ);
+    snapCam.lookAt(focusX * 0.45, 0.35, -7.8);
+    snapCam.updateMatrixWorld(true);
+
+    try {
+      // Load target stage geometry with clean pitch (no guides, trails, confetti, or fog)
+      this.goalBlockers = this.levelManager.buildGoalBlockersForLevel(lvl);
+      this.currentLevel = lvl;
+      this.playerController.loadObstacles(lvl.obstacles);
+      this.playerController.strikerRig.root.visible = false;
+      this.sideRailsGroup.visible = lvl.sideRails;
+      this.rebuildGoalBlockerVisuals();
+      this.rebuildGoalTargetVisuals();
+
+      this.ballController.applyReplayPose(lvl.ballStart.x, BALL_RADIUS, lvl.ballStart.z, 0, 0, 0);
+      this.placementZoneRing.visible = false;
+      this.trajectoryDotsMesh.visible = false;
+      this.ballTrailMesh.visible = false;
+      this.confettiMesh.visible = false;
+
+      // Render straight from the real WebGL scene with fog disabled
+      const prevFog = this.scene.fog;
+      this.scene.fog = null;
+      this.renderer.render(this.scene, snapCam);
+      this.scene.fog = prevFog;
+
+      const srcCanvas = this.renderer.domElement;
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = width;
+      outCanvas.height = height;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) return null;
+
+      // Center cover-crop into target 16:10 thumbnail
+      const srcRatio = srcCanvas.width / Math.max(1, srcCanvas.height);
+      const dstRatio = width / height;
+      let sx = 0;
+      let sy = 0;
+      let sw = srcCanvas.width;
+      let sh = srcCanvas.height;
+      if (srcRatio > dstRatio) {
+        sw = Math.round(srcCanvas.height * dstRatio);
+        sx = Math.round((srcCanvas.width - sw) / 2);
+      } else {
+        sh = Math.round(srcCanvas.width / dstRatio);
+        sy = Math.round((srcCanvas.height - sh) / 2);
+      }
+      ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, width, height);
+      return outCanvas.toDataURL('image/jpeg', 0.82);
+    } catch {
+      return null;
+    } finally {
+      // Always restore the player's exact previous level state
+      this.currentLevel = prevLevel;
+      this.goalBlockers = prevGoalBlockers;
+      this.playerController.loadObstacles(prevLevel.obstacles, prevObsPositions);
+      this.playerController.strikerRig.root.visible = prevStrikerVisible;
+      this.sideRailsGroup.visible = prevRailsVisible;
+      this.rebuildGoalBlockerVisuals();
+      this.rebuildGoalTargetVisuals();
+
+      this.ballController.applyReplayPose(
+        prevBall.x,
+        prevBall.y,
+        prevBall.z,
+        prevBallRot.rx,
+        prevBallRot.ry,
+        prevBallRot.rz
+      );
+      this.placementZoneRing.visible = prevPlacementVisible;
+      this.trajectoryDotsMesh.visible = prevTrajVisible;
+      this.ballTrailMesh.visible = prevTrailVisible;
+      this.confettiMesh.visible = prevConfettiVisible;
+
+      // Re-render normal view immediately so the background never flashes
+      this.renderer.render(this.scene, this.cameraController.camera);
+    }
   }
 
   isTestingCustomMap(): boolean {
@@ -2090,7 +2266,7 @@ export class GameController {
     this.playerController.updateContactGuide(0, false);
 
     this.playerController.triggerSnapRelease(power);
-    this.audioManager.playCardSnap(shot.hit ? power : power * 0.45);
+    this.audioManager.playCardSnap(shot.hit ? power : power * 0.45, shot.hit);
     this.goalScoredThisAttempt = false;
     this.settleAfterMissTimer = 0;
     this.simElapsedTimer = 0;
@@ -2178,6 +2354,43 @@ export class GameController {
 
     const save = this.storageManager.setSelectedPitch(theme.id);
     this.onSaveDataChange?.(save);
+  }
+
+  claimDailyCheckIn() {
+    const res = this.storageManager.claimDailyCheckIn();
+    if (res.ok) this.audioManager.playGoalFanfare();
+    this.onSaveDataChange?.(res.save);
+    return res;
+  }
+
+  purchaseShopItem(shopItemId: string) {
+    const res = this.storageManager.purchaseShopItem(shopItemId);
+    if (res.ok) {
+      this.playerController.setPlayerVersion(
+        getPlayerVersion(res.save.selectedPlayerId)
+      );
+      this.ballController.setBallVersion(
+        getBallVersion(res.save.selectedBallId)
+      );
+      this.selectPitchTheme(res.save.selectedPitchId);
+      this.audioManager.playGoalFanfare();
+    }
+    this.onSaveDataChange?.(res.save);
+    return res;
+  }
+
+  claimEventReward(eventId: string) {
+    const res = this.storageManager.claimEventReward(eventId);
+    if (res.ok) this.audioManager.playGoalFanfare();
+    this.onSaveDataChange?.(res.save);
+    return res;
+  }
+
+  openGiftBox() {
+    const res = this.storageManager.openGiftBox();
+    if (res.ok) this.audioManager.playGoalFanfare();
+    this.onSaveDataChange?.(res.save);
+    return res;
   }
 
   private isWetWeather(w: ResolvedWeatherId): boolean {
@@ -2304,10 +2517,9 @@ export class GameController {
     const isRain = this.activeWeather === 'rain';
     const isStorm = this.activeWeather === 'storm';
     const weatherIntensityMul = isStorm ? 0.68 : isRain ? 0.84 : 1.0;
-    const fogFactor = isStorm ? 0.54 : isRain ? 0.68 : 1.0;
     const lightningBoost = this.currentLightningFlash * 1.15;
 
-    // Blend sky/fog toward slate during rain/storm, then briefly brighten on lightning
+    // Blend sky toward slate during rain/storm, then briefly brighten on lightning
     _colorTmp.setHex(preset.skyHex);
     if (isStorm) {
       _colorTmp.lerp(new THREE.Color(0x1e293b), 0.52);
@@ -2319,11 +2531,7 @@ export class GameController {
     }
 
     (this.scene.background as THREE.Color).copy(_colorTmp);
-    if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.color.copy(_colorTmp);
-      this.scene.fog.near = preset.fogNear * fogFactor;
-      this.scene.fog.far = preset.fogFar * fogFactor;
-    }
+    this.scene.fog = null;
 
     this.renderer.toneMappingExposure =
       preset.exposureBase + 0.52 * clamped * weatherIntensityMul + lightningBoost * 0.14;
@@ -3613,6 +3821,863 @@ export class GameController {
     }, 680);
   }
 
+  // =========================================================================
+  // CAPTAIN TSUBASA 3D AI VS AI SPECTATOR MODE (REUSES REAL 3D PITCH & PHYSICS)
+  // =========================================================================
+  subscribeTsubasa3D(listener: (snap: Tsubasa3DMatchSnapshot) => void): () => void {
+    this.tsubasa3DListeners.add(listener);
+    listener(this.tsubasa3DSnapshot);
+    return () => {
+      this.tsubasa3DListeners.delete(listener);
+    };
+  }
+
+  getTsubasa3DSnapshot(): Tsubasa3DMatchSnapshot {
+    return this.tsubasa3DSnapshot;
+  }
+
+  private emitTsubasa3D(patch?: Partial<Tsubasa3DMatchSnapshot>) {
+    if (patch) {
+      this.tsubasa3DSnapshot = {
+        ...this.tsubasa3DSnapshot,
+        ...patch,
+      };
+    } else {
+      this.tsubasa3DSnapshot = { ...this.tsubasa3DSnapshot };
+    }
+    for (const cb of this.tsubasa3DListeners) {
+      cb(this.tsubasa3DSnapshot);
+    }
+  }
+
+  private pushTsubasa3DLog(team: 'p1' | 'p2' | 'sys', text: string) {
+    this.tsubasa3DLogSeq += 1;
+    const entry = {
+      id: this.tsubasa3DLogSeq,
+      turn: this.tsubasa3DSnapshot.turnNumber,
+      team,
+      text,
+    };
+    this.emitTsubasa3D({
+      lastEventText: text,
+      logs: [entry, ...this.tsubasa3DSnapshot.logs].slice(0, 14),
+    });
+  }
+
+  private mapFormationSlotTo3D(slot: FormationSlot, team: 'p1' | 'p2'): FullMatchPlayerSlot {
+    const usableW = PITCH_WIDTH - 1.3;
+    const usableL = PITCH_LENGTH - 1.6;
+    const x = Number(
+      ((team === 'p1' ? slot.ry - 0.5 : 0.5 - slot.ry) * usableW).toFixed(2)
+    );
+    const z = Number(
+      ((team === 'p1' ? 0.5 - slot.rx : slot.rx - 0.5) * usableL).toFixed(2)
+    );
+    const role: 'gk' | 'def' | 'mid' | 'fwd' =
+      slot.role === 'GK' ? 'gk' : slot.role === 'DF' ? 'def' : slot.role === 'MF' ? 'mid' : 'fwd';
+    this.tsubasa3DSlotMeta.set(slot.id, {
+      tsubasaId: slot.tsubasaId,
+      team,
+      jerseyPrimary: slot.jerseyPrimary,
+      jerseyAccent: slot.jerseyAccent,
+      textColor: slot.textColor,
+    });
+    return {
+      id: slot.id,
+      name: slot.name,
+      number: slot.number,
+      role,
+      x,
+      z,
+      baseX: x,
+      baseZ: z,
+      angleDeg: team === 'p1' ? 0 : 180,
+    };
+  }
+
+  private buildTsubasaPlayerSpec(team: 'p1' | 'p2', slot: FullMatchPlayerSlot): PlayerVersionDef {
+    const meta = this.tsubasa3DSlotMeta.get(slot.id);
+    const isHome = team === 'p1';
+    const isGk = slot.role === 'gk';
+    return {
+      id: `tsubasa_${team}_${slot.id}_${slot.number}`,
+      name: slot.name,
+      number: slot.number,
+      versionLabel: isHome ? 'Nankatsu SC' : 'World All-Stars',
+      teamLabel: isHome ? 'NANKATSU' : 'ALL-STARS',
+      primaryColor: meta?.jerseyPrimary ?? (isHome ? '#F8FAFC' : '#1E293B'),
+      secondaryColor: meta?.jerseyAccent ?? (isHome ? '#1D4ED8' : '#F97316'),
+      accentColor: meta?.jerseyAccent ?? (isHome ? '#2563EB' : '#FDE047'),
+      textColor: meta?.textColor ?? (isHome && !isGk ? '#0F172A' : '#FFFFFF'),
+      badgeText: isGk ? 'GK' : isHome ? 'NKS' : 'WAS',
+      pattern: isGk ? 'stripes' : 'classic',
+    };
+  }
+
+  private placeTsubasaKickerBehindBall(
+    fm: FullMatchState,
+    ballX: number,
+    ballZ: number,
+    angleRad: number,
+    dist = 1.02,
+    prevPositions?: Record<string, { x: number; z: number }>
+  ) {
+    const team = fm.turn;
+    const tState = team === 'p1' ? fm.team1 : fm.team2;
+    const kicker =
+      tState.starters.find((s) => s.id === fm.activeKickerId) ?? tState.starters[5];
+    fm.activeKickerId = kicker.id;
+
+    const sx = Number(
+      THREE.MathUtils.clamp(
+        ballX + Math.sin(angleRad) * dist,
+        -PITCH_WIDTH / 2 + 0.3,
+        PITCH_WIDTH / 2 - 0.3
+      ).toFixed(2)
+    );
+    const sz = Number(
+      THREE.MathUtils.clamp(
+        ballZ + Math.cos(angleRad) * dist,
+        -PITCH_LENGTH / 2 - 0.9,
+        PITCH_LENGTH / 2 + 0.9
+      ).toFixed(2)
+    );
+    kicker.x = sx;
+    kicker.z = sz;
+
+    const defs = this.buildFullMatchObstacleDefs(fm);
+    this.currentLevel = {
+      id: 988,
+      title: 'Captain Tsubasa 3D Match',
+      subtitle: 'AI vs AI · Sân 3D gốc & Vật lý thẻ giấy',
+      category: 'Tsubasa 3D',
+      parRepositions: 0,
+      ballStart: { x: ballX, z: ballZ },
+      obstacles: defs,
+      sideRails: false,
+      goalBlocker: 'none',
+      hint: '',
+      verifiedShot: {
+        strikerX: sx,
+        strikerZ: sz,
+        angleDeg: Math.round((angleRad * 180) / Math.PI),
+        power: 0.72,
+      },
+    };
+    this.colliders = this.levelManager.buildCollidersForLevel(this.currentLevel);
+    this.goalBlockers = [];
+
+    this.playerController.loadObstacles(defs, prevPositions);
+    this.playerController.setStrikerAppearance(
+      `tsubasa:${team}:${kicker.id}:${kicker.name}:${kicker.number}:${kicker.role}`,
+      this.buildTsubasaPlayerSpec(team, kicker),
+      team === 'p1' ? 0x38bdf8 : 0xf97316
+    );
+    this.playerController.placeStriker(sx, sz, angleRad);
+    this.resetBallToStart();
+    this.trajectoryDotsMesh.count = 0;
+    this.reboundRingsMesh.count = 0;
+    return { sx, sz, kicker };
+  }
+
+  private resolveTsubasaPlayerDef(slot: FullMatchPlayerSlot): TsubasaPlayerDef {
+    const meta = this.tsubasa3DSlotMeta.get(slot.id);
+    if (meta?.tsubasaId) {
+      const found = TSUBASA_PLAYERS.find((p) => p.id === meta.tsubasaId);
+      if (found) return found;
+    }
+    return TSUBASA_PLAYERS[0];
+  }
+
+  startTsubasa3DMatch(customFormations?: SavedFormations) {
+    this.clearPendingShootoutTimers();
+    this.testingCustomDraft = null;
+    this.activeCustomLevelData = null;
+    this.replayController.stopPlayback();
+    this.replayController.cancelCapture();
+    this.shotController.cancelCharge();
+    this.tsubasa3DSlotMeta.clear();
+    this.tsubasa3DPendingLaunch = null;
+    this.tsubasa3DForceSkillNext = false;
+    this.tsubasa3DLogSeq = 0;
+
+    const formations = customFormations ?? loadSavedFormations();
+    const p1Starters = formations.home.map((s) => this.mapFormationSlotTo3D(s, 'p1'));
+    const p2Starters = formations.away.map((s) => this.mapFormationSlotTo3D(s, 'p2'));
+
+    const fm: FullMatchState = {
+      opponent: 'cpu',
+      half: 1,
+      halfSecondsLeft: 999,
+      turnSecondsLeft: 99,
+      turn: 'p1',
+      lastKickerTeam: null,
+      activeKickerId: p1Starters[5]?.id ?? p1Starters[0].id,
+      pausedByTeam: null,
+      lastGoalTeam: null,
+      winner: null,
+      statusText: '',
+      phase: 'AIMING',
+      team1: {
+        name: 'Nankatsu SC',
+        score: 0,
+        pausesLeft: 0,
+        tacticalMode: 'auto',
+        resolvedStance: 'attack',
+        formationId: 'balanced',
+        starters: p1Starters,
+        bench: [],
+      },
+      team2: {
+        name: 'World All-Stars',
+        score: 0,
+        pausesLeft: 0,
+        tacticalMode: 'auto',
+        resolvedStance: 'defend',
+        formationId: 'balanced',
+        starters: p2Starters,
+        bench: [],
+      },
+    };
+
+    const kickoff = this.findClosestFullMatchPlayer(fm, 0, 0, 'p1', 'p1');
+    fm.activeKickerId = kickoff.slot.id;
+    this.tsubasa3DFm = fm;
+    this.tsubasa3DActive = true;
+    this.tsubasa3DBallSpot = { x: 0, z: 0 };
+    this.tsubasa3DLastTouchTeam = 'p1';
+    this.sideRailsGroup.visible = false;
+    this.goalBlockers = [];
+    this.rebuildGoalBlockerVisuals();
+    this.goalTargetRigs = [];
+    this.rebuildGoalTargetVisuals();
+    this.goalScoredThisAttempt = false;
+    this.settleAfterMissTimer = 0;
+    this.simElapsedTimer = 0;
+    this.crowdExcite = 0;
+    this.whiffMissReason = null;
+    this.whiffTimer = 0;
+    this.confettiMesh.visible = false;
+    this.clearBallTrail();
+
+    const prevCam = this.tsubasa3DSnapshot.cameraMode || 'ball';
+    const prevAuto = this.tsubasa3DSnapshot.autoCinematic;
+    const prevDur = this.tsubasa3DSnapshot.cinematicDurationSec;
+    this.tsubasa3DSnapshot = {
+      ...createInitialTsubasa3DSnapshot(),
+      active: true,
+      phase: 'preparing',
+      turnNumber: 1,
+      activeTeam: 'p1',
+      activeKickerName: kickoff.slot.name,
+      activeKickerNumber: kickoff.slot.number,
+      activeKickerRole: kickoff.slot.role === 'gk' ? 'GK' : kickoff.slot.role === 'def' ? 'DF' : kickoff.slot.role === 'mid' ? 'MF' : 'FW',
+      actionKind: 'kickoff',
+      autoCinematic: prevAuto,
+      cinematicDurationSec: prevDur,
+      cameraMode: prevCam,
+      homePresetLabel: formations.homePresetId.toUpperCase(),
+      awayPresetLabel: formations.awayPresetId.toUpperCase(),
+    };
+
+    this.setTsubasa3DCameraMode(prevCam);
+    this.placeTsubasaKickerBehindBall(fm, 0, 0, 0, 1.02);
+    this.audioManager.playWhistle();
+    this.pushTsubasa3DLog(
+      'sys',
+      `Giao bóng trên sân 3D gốc! ${kickoff.slot.name} (#${kickoff.slot.number}) mở màn cho Nankatsu SC.`
+    );
+    this.scheduleTsubasa3DTurnKick('kickoff', 750);
+  }
+
+  stopTsubasa3DMatch() {
+    if (!this.tsubasa3DActive) return;
+    this.clearPendingShootoutTimers();
+    this.tsubasa3DActive = false;
+    this.tsubasa3DFm = null;
+    this.tsubasa3DPendingLaunch = null;
+    this.tsubasa3DForceSkillNext = false;
+    this.cameraController.setReplayLimits(false);
+    this.cameraController.setPreset('default');
+    this.activeCamPreset = 'default';
+    this.tsubasa3DSnapshot = {
+      ...this.tsubasa3DSnapshot,
+      active: false,
+      phase: 'ended',
+      pendingCinematic: null,
+      activeSkillTrailHex: null,
+    };
+    this.emitTsubasa3D();
+    this.loadLevel(this.currentLevel.id >= 900 ? 1 : this.currentLevel.id, 'challenge');
+  }
+
+  applyTsubasa3DFormations(formations: SavedFormations) {
+    if (!this.tsubasa3DActive || !this.tsubasa3DFm) return;
+    const fm = this.tsubasa3DFm;
+    this.tsubasa3DSlotMeta.clear();
+    fm.team1.starters = formations.home.map((s) => this.mapFormationSlotTo3D(s, 'p1'));
+    fm.team2.starters = formations.away.map((s) => this.mapFormationSlotTo3D(s, 'p2'));
+    this.placeTsubasaKickerBehindBall(
+      fm,
+      this.tsubasa3DBallSpot.x,
+      this.tsubasa3DBallSpot.z,
+      fm.turn === 'p1' ? 0 : Math.PI,
+      1.02
+    );
+    this.emitTsubasa3D({
+      homePresetLabel: formations.homePresetId.toUpperCase(),
+      awayPresetLabel: formations.awayPresetId.toUpperCase(),
+    });
+    this.pushTsubasa3DLog(
+      'sys',
+      `Đã cập nhật đội hình 3D: Nankatsu (${formations.homePresetId}) vs All-Stars (${formations.awayPresetId}).`
+    );
+  }
+
+  setTsubasa3DCameraMode(mode: TsubasaCameraChoice) {
+    this.emitTsubasa3D({ cameraMode: mode });
+    if (mode === 'free') {
+      this.cameraController.setReplayLimits(true);
+    } else if (mode === 'striker' || mode === 'ball' || mode === 'goal') {
+      this.cameraController.setReplayLimits(false);
+    } else {
+      // Original game presets: default | low | top | side
+      this.cameraController.setReplayLimits(false);
+      this.activeCamPreset = mode;
+      this.cameraController.setPreset(mode, this.tsubasa3DBallSpot);
+    }
+  }
+
+  setTsubasa3DPaused(paused: boolean) {
+    if (!this.tsubasa3DActive) return;
+    this.emitTsubasa3D({ paused });
+    if (paused) {
+      if (this.tsubasa3DAdvanceTimer !== null) {
+        window.clearTimeout(this.tsubasa3DAdvanceTimer);
+        this.tsubasa3DAdvanceTimer = null;
+      }
+    } else if (
+      this.tsubasa3DSnapshot.phase === 'preparing' &&
+      !this.tsubasa3DPendingLaunch
+    ) {
+      this.scheduleTsubasa3DTurnKick(this.tsubasa3DSnapshot.actionKind, 420);
+    }
+  }
+
+  setTsubasa3DAutoCinematic(enabled: boolean) {
+    this.emitTsubasa3D({ autoCinematic: enabled });
+  }
+
+  setTsubasa3DCinematicDuration(sec: number) {
+    this.emitTsubasa3D({ cinematicDurationSec: Math.max(5, Math.min(10, sec)) });
+  }
+
+  triggerTsubasa3DSkillNow() {
+    if (!this.tsubasa3DActive || !this.tsubasa3DFm) return;
+    if (this.tsubasa3DSnapshot.phase === 'cinematic') return;
+    this.tsubasa3DForceSkillNext = true;
+    if (
+      this.tsubasa3DSnapshot.phase === 'preparing' &&
+      !this.tsubasa3DSnapshot.paused
+    ) {
+      if (this.tsubasa3DAdvanceTimer !== null) {
+        window.clearTimeout(this.tsubasa3DAdvanceTimer);
+        this.tsubasa3DAdvanceTimer = null;
+      }
+      this.scheduleTsubasa3DTurnKick(this.tsubasa3DSnapshot.actionKind, 120);
+    } else {
+      this.pushTsubasa3DLog('sys', 'Đã kích hoạt chiêu thức đặc biệt cho lượt kế tiếp!');
+    }
+  }
+
+  private scheduleTsubasa3DTurnKick(actionKind: Tsubasa3DActionKind, delayMs = 700) {
+    if (this.tsubasa3DAdvanceTimer !== null) {
+      window.clearTimeout(this.tsubasa3DAdvanceTimer);
+      this.tsubasa3DAdvanceTimer = null;
+    }
+    this.tsubasa3DAdvanceTimer = window.setTimeout(() => {
+      if (this.disposed || !this.tsubasa3DActive || !this.tsubasa3DFm) return;
+      if (this.tsubasa3DSnapshot.paused || this.tsubasa3DSnapshot.phase === 'ended') return;
+      this.prepareTsubasa3DKick(actionKind);
+    }, delayMs);
+  }
+
+  private prepareTsubasa3DKick(suggestedKind: Tsubasa3DActionKind) {
+    const fm = this.tsubasa3DFm;
+    if (!fm || !this.tsubasa3DActive) return;
+
+    const team = fm.turn;
+    const tState = team === 'p1' ? fm.team1 : fm.team2;
+    const oppState = team === 'p1' ? fm.team2 : fm.team1;
+    const kicker =
+      tState.starters.find((s) => s.id === fm.activeKickerId) ?? tState.starters[5];
+    const targetGoalZ = team === 'p1' ? TARGET_GOAL_Z : PITCH_LENGTH / 2;
+    const bx = this.tsubasa3DBallSpot.x;
+    const bz = this.tsubasa3DBallSpot.z;
+    const distToGoal = Math.hypot(bx, targetGoalZ - bz);
+    const inAttackingHalf = team === 'p1' ? bz <= 1.2 : bz >= -1.2;
+
+    const forceSkill = this.tsubasa3DForceSkillNext;
+    this.tsubasa3DForceSkillNext = false;
+
+    const canShoot =
+      suggestedKind === 'corner'
+        ? true
+        : suggestedKind === 'gk_restart' || suggestedKind === 'goal_kick'
+        ? false
+        : distToGoal <= 24.0 || forceSkill;
+
+    const wantSkill =
+      forceSkill ||
+      (canShoot &&
+        suggestedKind !== 'throw_in' &&
+        inAttackingHalf &&
+        kicker.role !== 'gk' &&
+        Math.random() < (suggestedKind === 'corner' ? 0.36 : 0.28));
+
+    let tx = 0;
+    let tz = targetGoalZ;
+    let finalKind: Tsubasa3DActionKind = suggestedKind;
+    let chosenSkill: TsubasaSkillDef | undefined;
+    let chosenPlayer: TsubasaPlayerDef | undefined;
+    let power = 0.76;
+    let loftRatio = 0;
+    let technique: ShotTechnique = 'standard';
+    let commentary = '';
+
+    const teammates = tState.starters.filter((s) => s.id !== kicker.id && s.role !== 'gk');
+    const pickForwardTeammate = () => {
+      const sorted = [...teammates].sort((a, b) =>
+        team === 'p1' ? a.z - b.z : b.z - a.z
+      );
+      return sorted[Math.floor(Math.random() * Math.min(3, sorted.length))] ?? teammates[0] ?? kicker;
+    };
+
+    if (wantSkill) {
+      chosenPlayer = this.resolveTsubasaPlayerDef(kicker);
+      chosenSkill =
+        chosenPlayer.skills[Math.floor(Math.random() * chosenPlayer.skills.length)];
+      const spec = getSkillEffectSpec(chosenSkill.id);
+      finalKind = 'skill';
+      const oppGk = oppState.starters[0];
+      const aimRight = (oppGk?.x ?? 0) <= 0;
+      tx = (aimRight ? 1 : -1) * (0.75 + Math.random() * 0.68);
+      tz = targetGoalZ;
+      power = THREE.MathUtils.clamp(
+        chosenSkill.sampleTelemetry.power * 0.96 + 0.08,
+        0.82,
+        1.0
+      );
+      loftRatio = THREE.MathUtils.clamp(chosenSkill.sampleTelemetry.loft * 0.72, 0.08, 0.68);
+      technique = chosenSkill.sampleTelemetry.technique;
+      commentary = `${kicker.name} (#${kicker.number}) kích hoạt tuyệt kỹ ${chosenSkill.name}! (${spec.recommendedDurationSec}s)`;
+    } else if (
+      suggestedKind === 'corner' &&
+      Math.random() < 0.62 &&
+      teammates.length > 0
+    ) {
+      const mate = pickForwardTeammate();
+      tx = mate.x + (Math.random() - 0.5) * 1.1;
+      tz = THREE.MathUtils.clamp(mate.z, -PITCH_LENGTH / 2 + 1.5, PITCH_LENGTH / 2 - 1.5);
+      const d = Math.hypot(tx - bx, tz - bz);
+      power = THREE.MathUtils.clamp(0.42 + d * 0.025, 0.45, 0.92);
+      loftRatio = 0.42;
+      commentary = `PHẠT GÓC: ${kicker.name} treo bóng vào vòng cấm cho ${mate.name}!`;
+    } else if (
+      suggestedKind === 'gk_restart' ||
+      suggestedKind === 'goal_kick' ||
+      (suggestedKind === 'throw_in' && teammates.length > 0 && distToGoal > 16.8) ||
+      (!canShoot && teammates.length > 0) ||
+      (canShoot && Math.random() < 0.44 && teammates.length > 0)
+    ) {
+      const mate =
+        suggestedKind === 'gk_restart' || suggestedKind === 'goal_kick'
+          ? pickForwardTeammate()
+          : teammates[Math.floor(Math.random() * teammates.length)];
+      tx = mate.x + (Math.random() - 0.5) * 0.85;
+      tz = THREE.MathUtils.clamp(
+        mate.z + (team === 'p1' ? -0.5 : 0.5),
+        -PITCH_LENGTH / 2 + 1.4,
+        PITCH_LENGTH / 2 - 1.4
+      );
+      const d = Math.hypot(tx - bx, tz - bz);
+      power = THREE.MathUtils.clamp(0.32 + d * 0.025, 0.36, 0.88);
+      loftRatio = d > 13.5 ? 0.25 : 0.02;
+      finalKind =
+        suggestedKind === 'gk_restart' ||
+        suggestedKind === 'goal_kick' ||
+        suggestedKind === 'throw_in'
+          ? suggestedKind
+          : 'pass';
+      const prefix =
+        suggestedKind === 'gk_restart'
+          ? 'Thủ môn cầm bóng phát động: '
+          : suggestedKind === 'goal_kick'
+          ? 'Phát bóng lên: '
+          : suggestedKind === 'throw_in'
+          ? 'SÚT BIÊN: '
+          : '';
+      commentary = `${prefix}${kicker.name} (#${kicker.number}) chuyền cho ${mate.name}.`;
+    } else {
+      const oppGk = oppState.starters[0];
+      const aimRight = (oppGk?.x ?? 0) < 0;
+      tx = (aimRight ? 1 : -1) * (0.5 + Math.random() * 0.92);
+      tz = targetGoalZ;
+      power = THREE.MathUtils.clamp(0.48 + distToGoal * 0.02 + Math.random() * 0.1, 0.52, 0.98);
+      loftRatio = distToGoal > 15.5 ? 0.2 : 0.06;
+      finalKind = suggestedKind === 'corner' ? 'corner' : 'shoot';
+      commentary =
+        suggestedKind === 'corner'
+          ? `PHẠT GÓC: ${kicker.name} (#${kicker.number}) cứa lòng thẳng về khung thành!`
+          : `${kicker.name} (#${kicker.number}) tung cú sút về góc khung thành!`;
+    }
+
+    const angleRad =
+      Math.atan2(-(tx - bx), -(tz - bz)) +
+      ((Math.random() - 0.5) * (wantSkill ? 4 : 10) * Math.PI) / 180;
+    const shotDist = loftRatio > 0.35 ? 0.84 : loftRatio > 0.12 ? 1.06 : 1.18;
+    const placed = this.placeTsubasaKickerBehindBall(fm, bx, bz, angleRad, shotDist);
+
+    this.tsubasa3DPendingLaunch = {
+      angleRad,
+      sx: placed.sx,
+      sz: placed.sz,
+      power,
+      loftRatio,
+      technique,
+      skill: chosenSkill,
+      player: chosenPlayer,
+      actionKind: finalKind,
+      commentary,
+    };
+
+    if (chosenSkill && chosenPlayer && this.tsubasa3DSnapshot.autoCinematic) {
+      this.emitTsubasa3D({
+        phase: 'cinematic',
+        activeKickerName: kicker.name,
+        activeKickerNumber: kicker.number,
+        actionKind: 'skill',
+        pendingCinematic: {
+          player: chosenPlayer,
+          skill: chosenSkill,
+          actionNote: `${tState.name} · ${chosenSkill.viName}`,
+        },
+        activeSkillTrailHex: chosenSkill.auraHex,
+      });
+      this.pushTsubasa3DLog(team, commentary);
+      return;
+    }
+
+    this.launchPendingTsubasa3DShot();
+  }
+
+  confirmTsubasa3DSkillLaunch() {
+    if (!this.tsubasa3DActive || !this.tsubasa3DPendingLaunch) return;
+    this.emitTsubasa3D({ pendingCinematic: null });
+    this.launchPendingTsubasa3DShot();
+  }
+
+  private launchPendingTsubasa3DShot() {
+    const fm = this.tsubasa3DFm;
+    const launch = this.tsubasa3DPendingLaunch;
+    if (!fm || !launch || !this.tsubasa3DActive) return;
+    this.tsubasa3DPendingLaunch = null;
+
+    const team = fm.turn;
+    const statsKey = team === 'p1' ? 'homeStats' : 'awayStats';
+    const curStats = { ...this.tsubasa3DSnapshot[statsKey] };
+    if (launch.actionKind === 'pass' || launch.actionKind === 'gk_restart' || launch.actionKind === 'goal_kick') {
+      curStats.passes += 1;
+    } else if (launch.actionKind === 'skill') {
+      curStats.shots += 1;
+      curStats.skills += 1;
+    } else if (launch.actionKind === 'corner') {
+      curStats.corners += 1;
+      curStats.shots += 1;
+    } else if (launch.actionKind === 'throw_in') {
+      curStats.throwIns += 1;
+    } else {
+      curStats.shots += 1;
+    }
+
+    this.resetBallToStart();
+    this.playerController.placeStriker(launch.sx, launch.sz, launch.angleRad);
+
+    const shot = this.shotController.releaseShot(
+      this.physicsEngine,
+      launch.sx,
+      launch.sz,
+      launch.angleRad,
+      { x: this.tsubasa3DBallSpot.x, z: this.tsubasa3DBallSpot.z },
+      launch.power,
+      launch.technique
+    );
+    this.ballBody = shot.ball;
+
+    // Apply tuned Captain Tsubasa skill curve / speed boost onto the real 3D ball body
+    if (launch.skill) {
+      const spec = getSkillEffectSpec(launch.skill.id);
+      const mult = THREE.MathUtils.clamp(spec.ballSpeedMultiplier, 1.0, 1.24);
+      this.ballBody.vx *= mult;
+      this.ballBody.vz *= mult;
+      const curveSign = Math.random() < 0.5 ? -1 : 1;
+      const targetSpin = THREE.MathUtils.clamp(
+        (spec.curveForce / 240) * 5.2 * (launch.skill.sampleTelemetry.spin < 0 ? -1 : curveSign),
+        -5.8,
+        5.8
+      );
+      this.ballBody.spinY = Math.abs(this.ballBody.spinY) > 0.5 ? this.ballBody.spinY * 1.35 : targetSpin;
+      if (spec.lateDropFactor > 0.3) {
+        this.ballBody.vy = Math.max(this.ballBody.vy, 4.1);
+      }
+    }
+
+    this.tsubasa3DLastTouchTeam = team;
+    this.clearBallTrail();
+    this.playerController.updateContactGuide(0, false);
+    this.playerController.triggerSnapRelease(launch.power);
+    this.audioManager.playCardSnap(shot.hit ? launch.power : launch.power * 0.5, shot.hit);
+    this.goalScoredThisAttempt = false;
+    this.settleAfterMissTimer = 0;
+    this.simElapsedTimer = 0;
+    this.shotMotionStart = this.motionElapsed;
+
+    this.emitTsubasa3D({
+      phase: 'simulating',
+      actionKind: launch.actionKind,
+      pendingCinematic: null,
+      [statsKey]: curStats,
+      activeSkillTrailHex: launch.skill?.auraHex ?? null,
+    });
+    if (!launch.skill || !this.tsubasa3DSnapshot.autoCinematic) {
+      this.pushTsubasa3DLog(team, launch.commentary);
+    }
+  }
+
+  private handleTsubasa3DGoalScored(scoredGoalSide: 'north' | 'south') {
+    const fm = this.tsubasa3DFm;
+    if (!fm || !this.tsubasa3DActive) return;
+
+    const scoringTeam: 'p1' | 'p2' = scoredGoalSide === 'north' ? 'p1' : 'p2';
+    const concedingTeam: 'p1' | 'p2' = scoringTeam === 'p1' ? 'p2' : 'p1';
+    const scorerTeamName = scoringTeam === 'p1' ? fm.team1.name : fm.team2.name;
+    const nextHomeScore = this.tsubasa3DSnapshot.homeScore + (scoringTeam === 'p1' ? 1 : 0);
+    const nextAwayScore = this.tsubasa3DSnapshot.awayScore + (scoringTeam === 'p2' ? 1 : 0);
+
+    this.emitTsubasa3D({
+      phase: 'goal',
+      homeScore: nextHomeScore,
+      awayScore: nextAwayScore,
+      pendingCinematic: null,
+    });
+    this.pushTsubasa3DLog(
+      scoringTeam,
+      `VÀO!! ${scorerTeamName} ghi bàn! (${nextHomeScore} - ${nextAwayScore}) · Các cầu thủ về vị trí đội hình, GK đội bị ghi bàn cầm bóng.`
+    );
+
+    if (this.tsubasa3DAdvanceTimer !== null) {
+      window.clearTimeout(this.tsubasa3DAdvanceTimer);
+    }
+    this.tsubasa3DAdvanceTimer = window.setTimeout(() => {
+      if (this.disposed || !this.tsubasa3DActive || !this.tsubasa3DFm) return;
+
+      this.confettiMesh.visible = false;
+      this.goalScoredThisAttempt = false;
+      this.settleAfterMissTimer = 0;
+      this.simElapsedTimer = 0;
+      this.clearBallTrail();
+
+      // Reset ALL 12 3D paper players back to their exact saved formation slots
+      for (const s of fm.team1.starters) {
+        s.x = s.baseX;
+        s.z = s.baseZ;
+      }
+      for (const s of fm.team2.starters) {
+        s.x = s.baseX;
+        s.z = s.baseZ;
+      }
+
+      // Conceded team's goalkeeper holds the ball and restarts play!
+      const concededState = concedingTeam === 'p1' ? fm.team1 : fm.team2;
+      const gk = concededState.starters.find((s) => s.role === 'gk') ?? concededState.starters[0];
+      const restartZ = concedingTeam === 'p1' ? gk.baseZ - 1.15 : gk.baseZ + 1.15;
+      const restartX = 0;
+
+      const nextTurnNum = this.tsubasa3DSnapshot.turnNumber + 1;
+      if (nextTurnNum > TSUBASA_3D_MAX_TURNS) {
+        this.finishTsubasa3DMatch();
+        return;
+      }
+
+      fm.turn = concedingTeam;
+      fm.activeKickerId = gk.id;
+      this.tsubasa3DBallSpot = { x: restartX, z: restartZ };
+      this.tsubasa3DLastTouchTeam = concedingTeam;
+
+      this.placeTsubasaKickerBehindBall(
+        fm,
+        restartX,
+        restartZ,
+        concedingTeam === 'p1' ? 0 : Math.PI,
+        1.0
+      );
+      this.audioManager.playWhistle();
+      this.emitTsubasa3D({
+        phase: 'preparing',
+        turnNumber: nextTurnNum,
+        activeTeam: concedingTeam,
+        activeKickerName: gk.name,
+        activeKickerNumber: gk.number,
+        activeKickerRole: 'GK',
+        actionKind: 'gk_restart',
+        activeSkillTrailHex: null,
+      });
+      this.pushTsubasa3DLog(
+        concedingTeam,
+        `Thủ môn ${gk.name} (${concedingTeam === 'p1' ? 'Nankatsu' : 'All-Stars'}) cầm bóng phát động lại sau bàn thua.`
+      );
+      this.scheduleTsubasa3DTurnKick('gk_restart', 950);
+    }, 1900);
+  }
+
+  private handleTsubasa3DBallSettled(outOfBounds: boolean) {
+    const fm = this.tsubasa3DFm;
+    if (!fm || !this.tsubasa3DActive) return;
+
+    const nextTurnNum = this.tsubasa3DSnapshot.turnNumber + 1;
+    if (nextTurnNum > TSUBASA_3D_MAX_TURNS) {
+      this.finishTsubasa3DMatch();
+      return;
+    }
+
+    const prevVis = this.playerController.getObstacleVisualPositions();
+    const st = this.playerController.getStrikerTransform();
+    if (st.visible) {
+      prevVis[fm.activeKickerId] = { x: st.x, z: st.z };
+    }
+
+    // Sync any collided paper player positions back into fm
+    for (const c of this.colliders) {
+      const p1S = fm.team1.starters.find((s) => s.id === c.id);
+      if (p1S) {
+        p1S.x = c.x;
+        p1S.z = c.z;
+      } else {
+        const p2S = fm.team2.starters.find((s) => s.id === c.id);
+        if (p2S) {
+          p2S.x = c.x;
+          p2S.z = c.z;
+        }
+      }
+    }
+
+    const rawBx = this.ballBody.x;
+    const rawBz = this.ballBody.z;
+    const halfW = PITCH_WIDTH / 2;
+    const halfL = PITCH_LENGTH / 2;
+    const lastTouch = this.tsubasa3DLastTouchTeam;
+    const oppOfLast: 'p1' | 'p2' = lastTouch === 'p1' ? 'p2' : 'p1';
+
+    let restartX = THREE.MathUtils.clamp(rawBx, -halfW + 0.55, halfW - 0.55);
+    let restartZ = THREE.MathUtils.clamp(rawBz, -halfL + 0.72, halfL - 0.72);
+    let nextTeam: 'p1' | 'p2' = oppOfLast;
+    let actionKind: Tsubasa3DActionKind = 'pass';
+    let forceGk = false;
+    let reasonNote = '';
+
+    if (outOfBounds && Math.abs(rawBz) >= halfL - 0.1) {
+      // Crossed end-line (outside posts or over crossbar) -> CORNER KICK or GOAL KICK
+      const northLine = rawBz < 0;
+      const defendingTeam: 'p1' | 'p2' = northLine ? 'p2' : 'p1';
+      const attackingTeam: 'p1' | 'p2' = northLine ? 'p1' : 'p2';
+      if (lastTouch === defendingTeam) {
+        actionKind = 'corner';
+        nextTeam = attackingTeam;
+        restartX = rawBx >= 0 ? halfW - 0.55 : -halfW + 0.55;
+        restartZ = northLine ? -halfL + 0.65 : halfL - 0.65;
+        reasonNote = `PHẠT GÓC cho ${attackingTeam === 'p1' ? 'Nankatsu SC' : 'World All-Stars'}!`;
+      } else {
+        actionKind = 'goal_kick';
+        nextTeam = defendingTeam;
+        forceGk = true;
+        restartX = 0;
+        restartZ = northLine ? -halfL + 1.55 : halfL - 1.55;
+        reasonNote = `Phát bóng lên cho thủ môn ${defendingTeam === 'p1' ? 'Genzo' : 'Ken'}.`;
+      }
+    } else if (outOfBounds && Math.abs(rawBx) >= halfW - 0.1) {
+      // Crossed sideline -> THROW-IN
+      actionKind = 'throw_in';
+      nextTeam = oppOfLast;
+      restartX = rawBx >= 0 ? halfW - 0.55 : -halfW + 0.55;
+      restartZ = THREE.MathUtils.clamp(rawBz, -halfL + 1.1, halfL - 1.1);
+      reasonNote = `SÚT BIÊN cho ${nextTeam === 'p1' ? 'Nankatsu SC' : 'World All-Stars'}!`;
+    } else {
+      // In-play: closest player across both teams takes next kick!
+      const winner = this.findClosestFullMatchPlayer(fm, restartX, restartZ, oppOfLast);
+      nextTeam = winner.team;
+      fm.activeKickerId = winner.slot.id;
+      reasonNote = `${winner.slot.name} (#${winner.slot.number}) gần bóng nhất giành quyền sút.`;
+    }
+
+    let nextKicker: FullMatchPlayerSlot;
+    if (forceGk) {
+      const tState = nextTeam === 'p1' ? fm.team1 : fm.team2;
+      nextKicker = tState.starters.find((s) => s.role === 'gk') ?? tState.starters[0];
+    } else if (actionKind === 'corner' || actionKind === 'throw_in') {
+      const chosen = this.findClosestFullMatchPlayer(fm, restartX, restartZ, nextTeam, nextTeam);
+      nextKicker = chosen.slot;
+    } else {
+      const tState = nextTeam === 'p1' ? fm.team1 : fm.team2;
+      nextKicker = tState.starters.find((s) => s.id === fm.activeKickerId) ?? tState.starters[5];
+    }
+
+    fm.turn = nextTeam;
+    fm.activeKickerId = nextKicker.id;
+    this.tsubasa3DBallSpot = { x: Number(restartX.toFixed(2)), z: Number(restartZ.toFixed(2)) };
+
+    // Shuffle all off-ball players randomly around their saved formation positions
+    this.applyFullMatchOffBallRuns(fm, this.tsubasa3DBallSpot.x, this.tsubasa3DBallSpot.z, nextTeam, nextKicker.id);
+
+    this.placeTsubasaKickerBehindBall(
+      fm,
+      this.tsubasa3DBallSpot.x,
+      this.tsubasa3DBallSpot.z,
+      nextTeam === 'p1' ? 0 : Math.PI,
+      1.02,
+      prevVis
+    );
+    this.emitTsubasa3D({
+      phase: 'preparing',
+      turnNumber: nextTurnNum,
+      activeTeam: nextTeam,
+      activeKickerName: nextKicker.name,
+      activeKickerNumber: nextKicker.number,
+      activeKickerRole: nextKicker.role === 'gk' ? 'GK' : nextKicker.role === 'def' ? 'DF' : nextKicker.role === 'mid' ? 'MF' : 'FW',
+      actionKind,
+      activeSkillTrailHex: null,
+    });
+    this.pushTsubasa3DLog(nextTeam, reasonNote);
+    this.scheduleTsubasa3DTurnKick(actionKind, outOfBounds ? 900 : 720);
+  }
+
+  private finishTsubasa3DMatch() {
+    this.clearPendingShootoutTimers();
+    const { homeScore, awayScore, homeName, awayName } = this.tsubasa3DSnapshot;
+    const resultText =
+      homeScore > awayScore
+        ? `${homeName} thắng chung cuộc ${homeScore} - ${awayScore}!`
+        : awayScore > homeScore
+        ? `${awayName} thắng chung cuộc ${awayScore} - ${homeScore}!`
+        : `Hòa kịch tính ${homeScore} - ${awayScore}!`;
+    this.audioManager.playWhistle();
+    this.emitTsubasa3D({
+      phase: 'ended',
+      pendingCinematic: null,
+      activeSkillTrailHex: null,
+    });
+    this.pushTsubasa3DLog('sys', `HẾT TRẬN! ${resultText}`);
+  }
+
   // --- Interactive Map Designer Methods ---
   enterMapEditor(existing?: CustomLevelData) {
     this.testingCustomDraft = null;
@@ -3891,6 +4956,15 @@ export class GameController {
     return next;
   }
 
+  toggleHaptics(): boolean {
+    const next = !this.audioManager.isHapticsEnabled();
+    this.audioManager.setHapticsEnabled(next);
+    const save = this.storageManager.setHapticsEnabled(next);
+    if (next) this.audioManager.triggerHaptic([14, 18, 22]);
+    this.onSaveDataChange?.(save);
+    return next;
+  }
+
   refreshTrajectoryPreview(previewPose?: {
     x: number;
     z: number;
@@ -4101,6 +5175,185 @@ export class GameController {
     }
     this.stadiumRig.updateWindFlags(elapsed, this.currentWind);
 
+    // --- TSUBASA 3D AI VS AI SPECTATOR BRANCH (REAL 3D PITCH & LIVE CAMERA) ---
+    if (this.tsubasa3DActive && this.tsubasa3DFm) {
+      const tSnap = this.tsubasa3DSnapshot;
+      const zoneMat = this.placementZoneRing.material as THREE.MeshBasicMaterial;
+      zoneMat.opacity = 0;
+      const reachMat = this.reachZoneRing.material as THREE.MeshBasicMaterial;
+      reachMat.opacity = 0;
+
+      if (!tSnap.paused && (tSnap.phase === 'simulating' || tSnap.phase === 'goal')) {
+        const res = this.physicsEngine.stepFrame(
+          this.ballBody,
+          this.colliders,
+          dt,
+          false,
+          this.goalScoredThisAttempt,
+          [],
+          this.currentWind,
+          this.isWetWeather(this.activeWeather),
+          [],
+          this.shotMotionStart,
+          2.8,
+          true
+        );
+
+        for (let i = 0; i < res.events.length; i++) {
+          const ev = res.events[i];
+          if (ev.type === 'card_hit') {
+            const meta = ev.obstacleId
+              ? this.tsubasa3DSlotMeta.get(ev.obstacleId)
+              : undefined;
+            const hitCard = ev.obstacleId
+              ? this.colliders.find((c) => c.id === ev.obstacleId)
+              : undefined;
+            const kind = hitCard?.role === 'keeper' ? 'keeper' : 'defender';
+            this.audioManager.playObstacleHit(ev.speed, kind);
+            if (meta) {
+              this.tsubasa3DLastTouchTeam = meta.team;
+            }
+          } else if (ev.type === 'rail_hit') {
+            this.audioManager.playObstacleHit(ev.speed, 'rail');
+          } else if (ev.type === 'post_hit') {
+            this.audioManager.playPostClang(ev.speed);
+          }
+        }
+
+        const speedSq =
+          this.ballBody.vx * this.ballBody.vx +
+          this.ballBody.vz * this.ballBody.vz;
+        if (speedSq > 0.8) {
+          this.trailSampleAccum += dt;
+          if (this.trailSampleAccum >= 0.02) {
+            this.trailSampleAccum = 0;
+            const skillHex = tSnap.activeSkillTrailHex
+              ? parseInt(tSnap.activeSkillTrailHex.replace('#', ''), 16)
+              : null;
+            const tint =
+              skillHex ??
+              (this.ballBody.y > BALL_RADIUS + 0.16
+                ? 0x34d399
+                : Math.abs(this.ballBody.spinY) > 1.8
+                ? 0xfbbf24
+                : 0x38bdf8);
+            this.pushBallTrailSample(
+              this.ballBody.x,
+              this.ballBody.y,
+              this.ballBody.z,
+              tint
+            );
+          }
+        }
+
+        if (res.scored && !this.goalScoredThisAttempt) {
+          this.goalScoredThisAttempt = true;
+          this.netShake = 1.0;
+          this.crowdExcite = 1.0;
+          const goalSide = res.scoredGoalSide ?? 'north';
+          this.lastGoalSide = goalSide;
+          this.audioManager.playGoalFanfare();
+          this.spawnGoalConfetti(
+            this.ballBody.x,
+            goalSide === 'north' ? TARGET_GOAL_Z - 0.5 : PITCH_LENGTH / 2 + 0.5
+          );
+          this.handleTsubasa3DGoalScored(goalSide);
+        } else if (res.outOfBounds && !this.goalScoredThisAttempt && tSnap.phase === 'simulating') {
+          this.handleTsubasa3DBallSettled(true);
+        } else if (!this.goalScoredThisAttempt && tSnap.phase === 'simulating') {
+          this.simElapsedTimer += dt;
+          if (!res.isMoving) {
+            this.settleAfterMissTimer += dt;
+          } else {
+            this.settleAfterMissTimer = 0;
+          }
+          if (this.settleAfterMissTimer >= 0.3 || this.simElapsedTimer >= 6.8) {
+            this.handleTsubasa3DBallSettled(false);
+          }
+        }
+      }
+
+      this.ballController.sync(this.ballBody, dt);
+      this.playerController.update(dt, tSnap.phase === 'preparing', this.colliders, true);
+
+      this.netShake = THREE.MathUtils.damp(this.netShake, 0, 5.2, dt);
+      const activeGoalRig =
+        this.lastGoalSide === 'south' && this.southGoalRig ? this.southGoalRig : this.goalRig;
+      const idleGoalRig = activeGoalRig === this.goalRig ? this.southGoalRig : this.goalRig;
+      activeGoalRig.netGroup.position.z = Math.sin(elapsed * 32) * 0.085 * this.netShake;
+      activeGoalRig.netGroup.rotation.y =
+        Math.sin(elapsed * 24) * 0.025 * this.netShake * Math.sign(this.ballBody.x || 1);
+      if (idleGoalRig) {
+        idleGoalRig.netGroup.position.z = 0;
+        idleGoalRig.netGroup.rotation.y = 0;
+      }
+
+      if (this.crowdExcite > 0.01) {
+        this.crowdExcite = THREE.MathUtils.damp(this.crowdExcite, 0, 1.4, dt);
+        this.stadiumRig.updateCelebration(elapsed, this.crowdExcite);
+      }
+
+      if (this.confettiMesh.visible) {
+        for (let i = 0; i < this.confetti.length; i++) {
+          const c = this.confetti[i];
+          if (c.active) {
+            c.vy -= 9.5 * dt;
+            c.vx *= Math.exp(-1.4 * dt);
+            c.vz *= Math.exp(-1.4 * dt);
+            c.x += c.vx * dt;
+            c.y += c.vy * dt;
+            c.z += c.vz * dt;
+            c.rx += c.vrx * dt;
+            c.ry += c.vry * dt;
+            if (c.y <= MAT_TOP_Y + 0.02) {
+              c.y = MAT_TOP_Y + 0.02;
+              c.vx = 0;
+              c.vy = 0;
+              c.vz = 0;
+              c.active = false;
+            }
+          }
+          _dummy.position.set(c.x, c.y, c.z);
+          _dummy.rotation.set(c.rx, c.ry, c.rz);
+          _dummy.scale.set(1, 1, 1);
+          _dummy.updateMatrix();
+          this.confettiMesh.setMatrixAt(i, _dummy.matrix);
+        }
+        this.confettiMesh.instanceMatrix.needsUpdate = true;
+      }
+
+      // Obey user camera selection identically to original game camera tracking!
+      const camMode = tSnap.cameraMode;
+      if (
+        camMode === 'striker' ||
+        camMode === 'ball' ||
+        camMode === 'goal' ||
+        camMode === 'free'
+      ) {
+        const st = this.playerController.getStrikerTransform();
+        const attackDirZ: -1 | 1 = this.tsubasa3DFm.turn === 'p1' ? -1 : 1;
+        const targetGoalZ = this.tsubasa3DFm.turn === 'p1' ? TARGET_GOAL_Z : PITCH_LENGTH / 2;
+        this.cameraController.updateSpectatorTracking(
+          dt,
+          camMode,
+          this.ballBody,
+          { x: st.x, z: st.z },
+          attackDirZ,
+          targetGoalZ
+        );
+      } else {
+        this.cameraController.update(dt);
+      }
+
+      this.renderer.render(this.scene, this.cameraController.camera);
+      if (this.isSoftwareGl) {
+        this.afterDraw(this.tick);
+      } else {
+        this.frameId = requestAnimationFrame(this.tick);
+      }
+      return;
+    }
+
     // --- REPLAY PLAYBACK BRANCH ---
     if (snap.state === 'REPLAY') {
       const sample = this.replayController.stepAndSample(dt);
@@ -4210,6 +5463,7 @@ export class GameController {
     ) {
       const power = this.shotController.stepCharge(dt);
       this.stateManager.updateChargePower(power);
+      this.audioManager.playChargeTick(power);
       this.playerController.setChargingCompression(power);
       if (snap.mode === 'practice') {
         this.refreshTrajectoryPreview();
@@ -4329,12 +5583,16 @@ export class GameController {
 
       for (let i = 0; i < res.events.length; i++) {
         const ev = res.events[i];
-        if (
-          ev.type === 'card_hit' ||
-          ev.type === 'rail_hit' ||
-          ev.type === 'blocker_hit'
-        ) {
-          this.audioManager.playObstacleHit(ev.speed);
+        if (ev.type === 'card_hit') {
+          const hitCard = ev.obstacleId
+            ? this.colliders.find((c) => c.id === ev.obstacleId)
+            : undefined;
+          const kind = hitCard?.role === 'keeper' ? 'keeper' : 'defender';
+          this.audioManager.playObstacleHit(ev.speed, kind);
+        } else if (ev.type === 'rail_hit') {
+          this.audioManager.playObstacleHit(ev.speed, 'rail');
+        } else if (ev.type === 'blocker_hit') {
+          this.audioManager.playObstacleHit(ev.speed, 'blocker');
         } else if (ev.type === 'post_hit') {
           this.audioManager.playPostClang(ev.speed);
         } else if (ev.type === 'teammate_pass') {
@@ -4387,12 +5645,23 @@ export class GameController {
         );
 
         if (this.shotTargetsHit > 0 || this.shotWallPasses > 0) {
-          const metricSave = this.storageManager.recordBonusMetrics(
+          this.storageManager.recordBonusMetrics(
             this.shotTargetsHit,
             this.shotWallPasses
           );
-          this.onSaveDataChange?.(metricSave);
         }
+        const goalPts =
+          (snap.mode === 'cup'
+            ? 80
+            : snap.mode === 'daily'
+            ? 100
+            : snap.mode === 'challenge'
+            ? 60
+            : 25) +
+          this.shotTargetsHit * 40 +
+          this.shotWallPasses * 25;
+        const rewardSave = this.storageManager.recordGoalEarnedPoints(goalPts);
+        this.onSaveDataChange?.(rewardSave);
 
         if (snap.mode === 'full_match') {
           this.finalizeReplayCapture('goal', 'GOAL!');

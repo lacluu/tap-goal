@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUp,
   Award,
   Bookmark,
   Calendar,
+  CalendarCheck2,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -12,16 +13,19 @@ import {
   Clock,
   CloudLightning,
   CloudRain,
+  Coins,
   Compass,
   Crosshair,
   Edit3,
   Eye,
   Flame,
+  Gift,
   Grid,
   HelpCircle,
   Lightbulb,
   Link2,
   Map as MapIcon,
+  Menu,
   MoveHorizontal,
   Pause,
   Play,
@@ -29,6 +33,7 @@ import {
   RotateCcw,
   Shield,
   Shirt,
+  ShoppingBag,
   Sparkles,
   Star,
   Sun,
@@ -36,6 +41,7 @@ import {
   Trash2,
   Trophy,
   Users,
+  Vibrate,
   Video,
   Volume2,
   VolumeX,
@@ -50,6 +56,10 @@ import {
   STADIUM_LIGHTING_PRESETS,
   WEATHER_MODE_DEFS,
 } from '../catalog/items';
+import {
+  canClaimDailyCheckIn,
+  countClaimableEvents,
+} from '../catalog/rewards';
 import { EditorDraft, GameController } from '../controllers/GameController';
 import { GameSnapshot } from '../managers/GameStateManager';
 import {
@@ -64,11 +74,18 @@ import {
   ShootoutOpponent,
   ShotTechnique,
 } from '../types/game';
+import { Tsubasa3DHud } from '../tsubasa/Tsubasa3DHud';
+import { TsubasaSimulatorModal } from '../tsubasa/TsubasaSimulatorModal';
+import { TsubasaSkillOverlay } from '../tsubasa/TsubasaSkillOverlay';
+import { Tsubasa3DMatchSnapshot } from '../tsubasa/tsubasa3dTypes';
+import { CheckInModal } from './CheckInModal';
+import { EventsModal } from './EventsModal';
 import { LockerModal } from './LockerModal';
 import { MapEditorDock } from './MapEditorDock';
-import { MapThumbnail } from './MapThumbnail';
 import { ReplayDock } from './ReplayDock';
+import { StageMapModal } from './StageMapModal';
 import { SavedShotsModal } from './SavedShotsModal';
+import { ShopModal } from './ShopModal';
 import { TrophyLeaderboardModal } from './TrophyLeaderboardModal';
 
 interface UIManagerProps {
@@ -118,6 +135,20 @@ export const UIManager: React.FC<UIManagerProps> = ({
   const [showTrophies, setShowTrophies] = useState(false);
   const [showPitchLight, setShowPitchLight] = useState(false);
   const [showSavedShots, setShowSavedShots] = useState(false);
+  const [showShop, setShowShop] = useState(false);
+  const [showCheckIn, setShowCheckIn] = useState(false);
+  const [showEvents, setShowEvents] = useState(false);
+  const [showTsubasaLab, setShowTsubasaLab] = useState(false);
+  const [tsubasaOverlayEnabled, setTsubasaOverlayEnabled] = useState(false);
+  const [tsubasaPreferredPlayerId, setTsubasaPreferredPlayerId] = useState<string | null>(null);
+  const [tsubasa3DMatch, setTsubasa3DMatch] = useState<Tsubasa3DMatchSnapshot | null>(null);
+  const [showModeMenu, setShowModeMenu] = useState(false);
+
+  useEffect(() => {
+    if (!controller) return;
+    return controller.subscribeTsubasa3D((next) => setTsubasa3DMatch(next));
+  }, [controller]);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
@@ -131,7 +162,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
   );
   const [cupKeeperPose, setCupKeeperPoseState] = useState({
     x: 0,
-    z: -7.65,
+    z: -18.4,
     angleDeg: 0,
   });
 
@@ -345,12 +376,75 @@ export const UIManager: React.FC<UIManagerProps> = ({
         : fullMatch.team2
       : null;
 
+  const dailyCheckInReady = canClaimDailyCheckIn(saveData);
+  const claimableEventsCount = countClaimableEvents(saveData);
+  const modeLabelMap: Record<string, string> = {
+    challenge: 'Challenge',
+    practice: 'Practice',
+    shootout: 'Shootout',
+    full_match: '6v6 Match',
+    daily: 'Daily',
+    cup: 'Cup',
+  };
+
+  if (tsubasa3DMatch?.active) {
+    return (
+      <>
+        <Tsubasa3DHud
+          match={tsubasa3DMatch}
+          muted={saveData.soundMuted}
+          onCameraChange={(mode) => controller?.setTsubasa3DCameraMode(mode)}
+          onTogglePause={() =>
+            controller?.setTsubasa3DPaused(!tsubasa3DMatch.paused)
+          }
+          onRestart={() => controller?.startTsubasa3DMatch()}
+          onTriggerSkill={() => controller?.triggerTsubasa3DSkillNow()}
+          onToggleAutoCinematic={(enabled) =>
+            controller?.setTsubasa3DAutoCinematic(enabled)
+          }
+          onDurationChange={(sec) =>
+            controller?.setTsubasa3DCinematicDuration(sec)
+          }
+          onConfirmCinematic={() => controller?.confirmTsubasa3DSkillLaunch()}
+          onApplyFormations={(next) => controller?.applyTsubasa3DFormations(next)}
+          onToggleMute={() => controller?.toggleMute()}
+          onOpenLab={() => setShowTsubasaLab(true)}
+          onExit={() => controller?.stopTsubasa3DMatch()}
+        />
+        {showTsubasaLab && (
+          <TsubasaSimulatorModal
+            overlayEnabled={tsubasaOverlayEnabled}
+            preferredPlayerId={tsubasaPreferredPlayerId}
+            onToggleOverlay={setTsubasaOverlayEnabled}
+            onChangePreferredPlayer={setTsubasaPreferredPlayerId}
+            onStart3DMatch={(formations) => {
+              setShowTsubasaLab(false);
+              controller?.startTsubasa3DMatch(formations);
+            }}
+            onClose={() => setShowTsubasaLab(false)}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <>
-      {/* Top Minimalist Header */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6">
+      {/* Click-away layer for open top-bar menus */}
+      {(showModeMenu || showToolsMenu) && (
+        <div
+          className="fixed inset-0 z-10"
+          onClick={() => {
+            setShowModeMenu(false);
+            setShowToolsMenu(false);
+          }}
+        />
+      )}
+
+      {/* Top Bar (Clean, Airy Broadcast HUD) */}
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
         {/* Left: Brand & Level Selector */}
-        <div className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-white/12 bg-[#16191F]/94 px-3.5 py-2 shadow-sm">
+        <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-white/12 bg-[#12161F]/90 px-3.5 py-2 shadow-lg backdrop-blur-md shrink-0">
           <span className="font-display text-xl font-extrabold italic tracking-wide text-white whitespace-nowrap shrink-0">
             PAPER STRIKE 3D
           </span>
@@ -635,13 +729,13 @@ export const UIManager: React.FC<UIManagerProps> = ({
           </div>
         )}
 
-        {/* Right: Locker + Studio + Trophies + Shots + Replay + Modes + Reset + Weather + Sound + Help */}
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 shrink-0">
+        {/* Right: Coins/Shop + Check-in + Events + Tsubasa Lab + Mode Picker + Tools Menu */}
+        <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
           {isTestingCustom && !isEditor && (
             <button
               type="button"
               onClick={() => controller?.returnFromTestToEditor()}
-              className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer whitespace-nowrap"
             >
               <Edit3 className="h-3.5 w-3.5" />
               <span>Back to Editor</span>
@@ -650,132 +744,147 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
           {!isEditor && !isReplay && (
             <>
+              {/* Cửa hàng + Xu */}
               <button
                 type="button"
-                onClick={() => setShowLocker(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#16191F]/94 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#222730] hover:text-white cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  setShowModeMenu(false);
+                  setShowToolsMenu(false);
+                  setShowShop(true);
+                }}
+                title="Cửa hàng trang bị & Hộp quà"
+                className="flex items-center gap-1.5 rounded-xl border border-amber-400/25 bg-[#12161F]/90 px-3 py-2 text-xs font-semibold text-amber-300 shadow-md backdrop-blur-md hover:bg-[#1A202D] cursor-pointer whitespace-nowrap"
               >
-                <Shirt className="h-3.5 w-3.5 text-sky-400" />
-                <span className="hidden sm:inline">Locker</span>
+                <Coins className="h-3.5 w-3.5 text-amber-400" />
+                <span className="font-mono tabular-nums">
+                  {saveData.points.toLocaleString('vi-VN')}
+                </span>
+                <ShoppingBag className="h-3.5 w-3.5 hidden sm:inline text-amber-200" />
               </button>
 
+              {/* Điểm danh hằng ngày */}
               <button
                 type="button"
-                onClick={() => controller?.enterMapEditor()}
-                className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#16191F]/94 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#222730] hover:text-white cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  setShowModeMenu(false);
+                  setShowToolsMenu(false);
+                  setShowCheckIn(true);
+                }}
+                title="Điểm danh nhận quà 7 ngày"
+                className={`relative flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium shadow-md backdrop-blur-md cursor-pointer whitespace-nowrap ${
+                  dailyCheckInReady
+                    ? 'border-emerald-400/45 bg-emerald-500/18 text-emerald-200 hover:bg-emerald-500/25'
+                    : 'border-white/12 bg-[#12161F]/90 text-slate-200 hover:bg-[#1A202D]'
+                }`}
               >
-                <MapIcon className="h-3.5 w-3.5 text-amber-400" />
-                <span className="hidden sm:inline">Studio</span>
+                <CalendarCheck2 className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="hidden lg:inline">Điểm danh</span>
               </button>
 
+              {/* Sự kiện & Phần thưởng */}
               <button
                 type="button"
-                onClick={() => setShowTrophies(true)}
-                title="Trophy Room & Ranked Standings"
-                className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#16191F]/94 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#222730] hover:text-white cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  setShowModeMenu(false);
+                  setShowToolsMenu(false);
+                  setShowEvents(true);
+                }}
+                title="Sự kiện nhận quà, cầu thủ & bóng"
+                className={`relative flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium shadow-md backdrop-blur-md cursor-pointer whitespace-nowrap ${
+                  claimableEventsCount > 0
+                    ? 'border-pink-400/45 bg-pink-500/18 text-pink-200 hover:bg-pink-500/25'
+                    : 'border-white/12 bg-[#12161F]/90 text-slate-200 hover:bg-[#1A202D]'
+                }`}
               >
-                <Trophy className="h-3.5 w-3.5 text-amber-400" />
-                <span className="hidden md:inline">Trophies</span>
-                {saveData.cupTrophies > 0 && (
-                  <span className="rounded bg-amber-500/20 px-1 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
-                    {saveData.cupTrophies}
+                <Gift className="h-3.5 w-3.5 text-pink-400" />
+                <span className="hidden lg:inline">Sự kiện</span>
+                {claimableEventsCount > 0 && (
+                  <span className="font-mono text-[10px] font-bold text-pink-200 tabular-nums">
+                    ({claimableEventsCount})
                   </span>
                 )}
               </button>
 
+              {/* Khu vực riêng: Phòng Giả Lập Captain Tsubasa */}
               <button
                 type="button"
-                onClick={() => setShowSavedShots(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#16191F]/94 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#222730] hover:text-white cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  setShowModeMenu(false);
+                  setShowToolsMenu(false);
+                  setShowTsubasaLab(true);
+                }}
+                title="Giả lập cầu thủ Captain Tsubasa & nhận diện skill (tách riêng)"
+                className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold shadow-md backdrop-blur-md cursor-pointer whitespace-nowrap ${
+                  tsubasaOverlayEnabled
+                    ? 'border-sky-400 bg-sky-600 text-white hover:bg-sky-500'
+                    : 'border-sky-400/35 bg-[#12161F]/90 text-sky-300 hover:bg-[#1A202D]'
+                }`}
               >
-                <Bookmark className="h-3.5 w-3.5 text-emerald-400" />
-                <span className="hidden md:inline">
-                  Shots ({saveData.savedShots.length})
-                </span>
+                <Flame className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Tsubasa</span>
               </button>
+
+              {/* Dropdown chọn chế độ chơi */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    setShowModeMenu((v) => !v);
+                  }}
+                  className="flex items-center gap-1.5 rounded-xl border border-white/12 bg-[#12161F]/90 px-3 py-2 text-xs font-semibold text-white shadow-md backdrop-blur-md hover:bg-[#1A202D] cursor-pointer whitespace-nowrap"
+                >
+                  <span>{modeLabelMap[snapshot.mode] ?? 'Mode'}</span>
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                </button>
+
+                {showModeMenu && (
+                  <div className="absolute right-0 top-11 z-40 w-48 overflow-hidden rounded-xl border border-white/15 bg-[#12161F]/98 p-1.5 shadow-2xl backdrop-blur-md">
+                    {(
+                      [
+                        { id: 'challenge', label: 'Challenge (80 Màn)', icon: Grid },
+                        { id: 'practice', label: 'Practice (Tự do)', icon: Crosshair },
+                        { id: 'shootout', label: 'Penalty Shootout', icon: Trophy },
+                        { id: 'full_match', label: '6v6 Full Match', icon: Users },
+                        { id: 'daily', label: 'Daily Challenge', icon: Calendar },
+                        { id: 'cup', label: 'Knockout Cup', icon: Award },
+                      ] as const
+                    ).map((m) => {
+                      const Icon = m.icon;
+                      const active = snapshot.mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setShowModeMenu(false);
+                            handleToggleMode(m.id);
+                          }}
+                          className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium cursor-pointer ${
+                            active
+                              ? 'bg-blue-600 text-white'
+                              : 'text-slate-200 hover:bg-white/10'
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{m.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               {snapshot.hasReplayAvailable && (
                 <button
                   type="button"
                   onClick={() => controller?.openReplay()}
-                  className="flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-[#16191F]/94 px-2.5 py-2 text-xs font-medium text-amber-300 hover:bg-[#222730] cursor-pointer whitespace-nowrap"
+                  title="Xem lại pha bóng quay chậm"
+                  className="rounded-xl border border-amber-400/35 bg-[#12161F]/90 p-2 text-amber-300 shadow-md backdrop-blur-md hover:bg-[#1A202D] cursor-pointer"
                 >
-                  <Video className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Replay</span>
+                  <Video className="h-4 w-4" />
                 </button>
               )}
-
-              <div className="flex items-center rounded-lg border border-white/12 bg-[#16191F]/94 p-1">
-                <button
-                  type="button"
-                  onClick={() => handleToggleMode('challenge')}
-                  className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    isChallenge
-                      ? 'bg-[#2563EB] text-white'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Challenge
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleToggleMode('practice')}
-                  className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    isPractice
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Practice
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleToggleMode('shootout')}
-                  className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    isShootout
-                      ? 'bg-amber-500 text-slate-950 font-semibold'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Shootout
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleToggleMode('full_match')}
-                  className={`flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    isFullMatch
-                      ? 'bg-indigo-600 text-white font-semibold'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Users className="h-3 w-3 hidden sm:inline" />
-                  <span>6v6</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleToggleMode('daily')}
-                  className={`flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    isDaily
-                      ? 'bg-sky-600 text-white'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Calendar className="h-3 w-3 hidden sm:inline" />
-                  <span>Daily</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleToggleMode('cup')}
-                  className={`flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    isCup
-                      ? 'bg-orange-500 text-slate-950 font-semibold'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Award className="h-3 w-3 hidden sm:inline" />
-                  <span>Cup</span>
-                </button>
-              </div>
 
               <button
                 type="button"
@@ -783,70 +892,171 @@ export const UIManager: React.FC<UIManagerProps> = ({
                   setShowHint(false);
                   controller?.resetCurrentLevel();
                 }}
-                title="Reset Level"
-                className="flex items-center gap-1 rounded-lg border border-white/12 bg-[#16191F]/94 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#222730] hover:text-white cursor-pointer whitespace-nowrap"
+                title="Đặt lại màn chơi"
+                className="rounded-xl border border-white/12 bg-[#12161F]/90 p-2 text-slate-200 shadow-md backdrop-blur-md hover:bg-[#1A202D] hover:text-white cursor-pointer"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span className="hidden lg:inline">Reset</span>
+                <RotateCcw className="h-4 w-4" />
               </button>
             </>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowPitchLight((v) => !v)}
-            title="Weather, Wind Gusts & Stadium Lighting"
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium cursor-pointer whitespace-nowrap ${
-              showPitchLight
-                ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                : 'border-white/12 bg-[#16191F]/94 text-slate-200 hover:bg-[#222730] hover:text-white'
-            }`}
-          >
-            {snapshot.activeWeather === 'storm' ? (
-              <CloudLightning className="h-3.5 w-3.5 text-indigo-300" />
-            ) : snapshot.activeWeather === 'rain' ? (
-              <CloudRain className="h-3.5 w-3.5 text-sky-300" />
-            ) : snapshot.activeWeather === 'breezy' ? (
-              <Wind className="h-3.5 w-3.5 text-cyan-300" />
-            ) : (
-              <Sun className="h-3.5 w-3.5 text-amber-300" />
-            )}
-            {snapshot.wind.speedKmh > 0 ? (
-              <span className="flex items-center gap-1 font-mono text-[11px] tabular-nums">
-                <ArrowUp
-                  className="h-3 w-3 text-cyan-300 transition-transform duration-300"
-                  style={{ transform: `rotate(${snapshot.wind.angleDeg}deg)` }}
-                />
-                <span>{snapshot.wind.speedKmh} km/h</span>
-              </span>
-            ) : (
-              <span className="hidden md:inline text-[11px] text-slate-300">
-                Calm
-              </span>
-            )}
-          </button>
+          {/* Menu tiện ích gọn gàng */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowModeMenu(false);
+                setShowToolsMenu((v) => !v);
+              }}
+              aria-label="Mở menu tiện ích"
+              className="flex items-center gap-1.5 rounded-xl border border-white/12 bg-[#12161F]/90 px-2.5 py-2 text-xs font-medium text-slate-200 shadow-md backdrop-blur-md hover:bg-[#1A202D] hover:text-white cursor-pointer"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => controller?.toggleMute()}
-            aria-label={saveData.soundMuted ? 'Unmute sound' : 'Mute sound'}
-            className="rounded-lg border border-white/12 bg-[#16191F]/94 p-2 text-slate-200 hover:bg-[#222730] hover:text-white cursor-pointer"
-          >
-            {saveData.soundMuted ? (
-              <VolumeX className="h-4 w-4 text-slate-400" />
-            ) : (
-              <Volume2 className="h-4 w-4 text-emerald-400" />
-            )}
-          </button>
+            {showToolsMenu && (
+              <div className="absolute right-0 top-11 z-40 w-56 overflow-hidden rounded-xl border border-white/15 bg-[#12161F]/98 p-1.5 shadow-2xl backdrop-blur-md">
+                {!isEditor && !isReplay && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        setShowLocker(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      <Shirt className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Tủ đồ (Cards, Bóng, Sân)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        controller?.enterMapEditor();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      <MapIcon className="h-3.5 w-3.5 text-amber-400" />
+                      <span>Map Studio (Tự tạo sân)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        setShowTrophies(true);
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Trophy className="h-3.5 w-3.5 text-amber-400" />
+                        <span>Phòng Cúp &amp; BXH</span>
+                      </span>
+                      <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                        {saveData.cupTrophies}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        setShowSavedShots(true);
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Bookmark className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Cú sút đã lưu</span>
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {saveData.savedShots.length}
+                      </span>
+                    </button>
+                    <div className="my-1 h-px bg-white/10" />
+                  </>
+                )}
 
-          <button
-            type="button"
-            onClick={() => setShowHelp(true)}
-            aria-label="Controls and Rules"
-            className="rounded-lg border border-white/12 bg-[#16191F]/94 p-2 text-slate-200 hover:bg-[#222730] hover:text-white cursor-pointer"
-          >
-            <HelpCircle className="h-4 w-4" />
-          </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    setShowPitchLight((v) => !v);
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    {snapshot.activeWeather === 'storm' ? (
+                      <CloudLightning className="h-3.5 w-3.5 text-indigo-300" />
+                    ) : snapshot.activeWeather === 'rain' ? (
+                      <CloudRain className="h-3.5 w-3.5 text-sky-300" />
+                    ) : snapshot.activeWeather === 'breezy' ? (
+                      <Wind className="h-3.5 w-3.5 text-cyan-300" />
+                    ) : (
+                      <Sun className="h-3.5 w-3.5 text-amber-300" />
+                    )}
+                    <span>Thời tiết &amp; Ánh sáng</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-cyan-300 tabular-nums">
+                    {snapshot.wind.speedKmh > 0 ? `${snapshot.wind.speedKmh} km/h` : 'Êm'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    controller?.toggleMute();
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    {saveData.soundMuted ? (
+                      <VolumeX className="h-3.5 w-3.5 text-slate-400" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                    )}
+                    <span>Âm thanh</span>
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {saveData.soundMuted ? 'Tắt' : 'Bật'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    controller?.toggleHaptics();
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Vibrate
+                      className={`h-3.5 w-3.5 ${
+                        saveData.hapticsEnabled === false
+                          ? 'text-slate-400'
+                          : 'text-amber-400'
+                      }`}
+                    />
+                    <span>Rung phản hồi</span>
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {saveData.hapticsEnabled === false ? 'Tắt' : 'Bật'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    setShowHelp(true);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                >
+                  <HelpCircle className="h-3.5 w-3.5 text-slate-300" />
+                  <span>Hướng dẫn chơi</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -1043,7 +1253,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
         snapshot.state !== 'LEVEL_COMPLETE' &&
         snapshot.state !== 'FAILED' && (
           <div className="pointer-events-none absolute inset-x-0 top-16 z-10 flex justify-center px-4">
-            <div className="pointer-events-auto flex items-center gap-3 rounded-lg border border-white/10 bg-[#16191F]/90 px-3.5 py-1.5 text-xs text-slate-200 shadow-sm">
+            <div className="pointer-events-auto flex items-center gap-3 rounded-xl border border-white/12 bg-[#12161F]/88 px-3.5 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur-md">
               <span>{statusGuidance}</span>
               {!currentLevel.isCustom && !isCup && !isShootout && !isFullMatch && (
                 <button
@@ -1153,7 +1363,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
           <button
             type="button"
             onClick={() => setDockOpen((prev) => !prev)}
-            className="pointer-events-auto mb-1.5 flex items-center gap-1.5 rounded-md border border-white/12 bg-[#16191F]/94 px-3 py-1 text-xs font-medium text-slate-300 hover:bg-[#222730] hover:text-white cursor-pointer"
+            className="pointer-events-auto mb-1.5 flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#12161F]/90 px-3 py-1 text-xs font-medium text-slate-300 shadow-md backdrop-blur-md hover:bg-[#1A202D] hover:text-white cursor-pointer"
           >
             {dockOpen ? (
               <>
@@ -1276,7 +1486,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
           )}
 
           {dockOpen && !isKeeperSetup && (
-            <div className="pointer-events-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-2 rounded-xl border border-white/12 bg-[#16191F]/95 px-3.5 py-2.5 shadow-xl">
+            <div className="pointer-events-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/12 bg-[#12161F]/92 px-4 py-2.5 shadow-2xl backdrop-blur-md">
               {/* Group 1: Cam + Aim Face + Shot Technique + Clear */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -1883,254 +2093,19 @@ export const UIManager: React.FC<UIManagerProps> = ({
         </div>
       )}
 
-      {/* Level Select & My Custom Maps Modal */}
+      {/* Isometric Stage Map & Real 3D Screenshot Preview Modal */}
       {showLevelSelect && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-          <div className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-white/15 bg-[#16191F] p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="font-display text-2xl font-bold tracking-wide text-white">
-                  Select Tabletop Challenge
-                </h2>
-                <p className="text-xs text-slate-400">
-                  {levels.length} campaign levels + {saveData.customLevels.length} saved custom maps
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowLevelSelect(false)}
-                className="rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Campaign vs Custom Maps Tabs */}
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setLevelTab('campaign')}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
-                    levelTab === 'campaign'
-                      ? 'bg-[#2563EB] text-white'
-                      : 'bg-[#0F1115] text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Campaign ({levels.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLevelTab('custom')}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
-                    levelTab === 'custom'
-                      ? 'bg-[#2563EB] text-white'
-                      : 'bg-[#0F1115] text-slate-300 hover:text-white'
-                  }`}
-                >
-                  My Custom Maps ({saveData.customLevels.length})
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowLevelSelect(false);
-                  controller?.enterMapEditor();
-                }}
-                className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
-              >
-                <MapIcon className="h-3.5 w-3.5" />
-                <span>Create New Map</span>
-              </button>
-            </div>
-
-            {levelTab === 'campaign' ? (
-              <>
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {CHAPTERS.map((ch, idx) => (
-                    <button
-                      key={ch.label}
-                      type="button"
-                      onClick={() => setChapterIdx(idx)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
-                        chapterIdx === idx
-                          ? 'bg-slate-700 text-white'
-                          : 'bg-[#0F1115] text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {ch.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="mt-4 grid flex-1 grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredLevels.map((lvl) => {
-                    const prog = saveData.levels[lvl.id];
-                    const isActive = !currentLevel.isCustom && lvl.id === currentLevel.id;
-                    return (
-                      <button
-                        key={lvl.id}
-                        type="button"
-                        onClick={() => handleSelectLevel(lvl.id)}
-                        className={`flex items-stretch gap-3 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
-                          isActive
-                            ? 'border-blue-500 bg-blue-500/15'
-                            : 'border-white/10 bg-[#0F1115] hover:border-white/25 hover:bg-[#1B1F27]'
-                        }`}
-                      >
-                        <MapThumbnail
-                          ballStart={lvl.ballStart}
-                          obstacles={lvl.obstacles}
-                          sideRails={lvl.sideRails}
-                          goalBlocker={lvl.goalBlocker}
-                          goalTargets={lvl.goalTargets}
-                          className="h-24 w-16 shrink-0 border border-white/10"
-                        />
-                        <div className="flex min-w-0 flex-1 flex-col justify-between py-0.5">
-                          <div>
-                            <div className="flex items-center justify-between text-xs text-slate-400">
-                              <span className="font-mono tabular-nums">
-                                #{String(lvl.id).padStart(2, '0')}
-                              </span>
-                              <div className="flex gap-0.5">
-                                {[1, 2, 3].map((s) => (
-                                  <Star
-                                    key={s}
-                                    className={`h-3 w-3 ${
-                                      prog && s <= prog.stars
-                                        ? 'fill-amber-400 text-amber-400'
-                                        : 'text-slate-700'
-                                    }`}
-                                  />
-                                ))}
-                              </div>
-                            </div>
-                            <p className="mt-1 truncate font-display text-base font-bold text-white leading-tight">
-                              {lvl.title}
-                            </p>
-                            <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-400">
-                              {lvl.category}
-                              {lvl.goalBlocker && lvl.goalBlocker !== 'none'
-                                ? ` · ${GOAL_BLOCKER_LABELS[lvl.goalBlocker]}`
-                                : ''}
-                            </p>
-                          </div>
-                          <div className="mt-1 flex items-center gap-2 text-[10px] font-mono text-slate-400">
-                            <span>{lvl.obstacles.length} cards</span>
-                            {lvl.sideRails && (
-                              <span className="text-amber-300">· Rails</span>
-                            )}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            ) : (
-              <div className="mt-4 flex-1 overflow-y-auto pr-1">
-                {saveData.customLevels.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#0F1115] py-12 text-center">
-                    <MapIcon className="h-8 w-8 text-slate-500" />
-                    <p className="mt-2 text-sm font-medium text-slate-300">
-                      No custom maps saved on this device yet
-                    </p>
-                    <p className="mt-1 text-xs text-slate-400">
-                      Design your own defenders, goal blockers, and rebound boards in Map Studio.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {saveData.customLevels.map((c) => (
-                      <div
-                        key={c.customId}
-                        className="flex gap-3 rounded-lg border border-white/10 bg-[#0F1115] p-3"
-                      >
-                        <MapThumbnail
-                          ballStart={c.ballStart}
-                          obstacles={c.obstacles}
-                          sideRails={c.sideRails}
-                          goalBlocker={c.goalBlocker}
-                          className="h-26 w-18 shrink-0 border border-white/10"
-                        />
-                        <div className="flex min-w-0 flex-1 flex-col justify-between">
-                          <div>
-                            <p className="truncate font-display text-lg font-bold text-white">
-                              {c.title}
-                            </p>
-                            <p className="mt-0.5 text-[11px] text-slate-400">
-                              {c.obstacles.length} pieces · {GOAL_BLOCKER_LABELS[c.goalBlocker]}
-                              {c.sideRails ? ' · Side Rails' : ''}
-                            </p>
-                          </div>
-                          <div className="mt-3 flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handlePlayCustomLevel(c)}
-                              className="flex flex-1 items-center justify-center gap-1 rounded bg-[#2563EB] py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8] cursor-pointer"
-                            >
-                              <Play className="h-3.5 w-3.5" />
-                              <span>Play</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowLevelSelect(false);
-                                controller?.enterMapEditor(c);
-                              }}
-                              className="rounded border border-white/15 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => controller?.deleteCustomLevel(c.customId)}
-                              className="rounded border border-red-400/25 px-2.5 py-1.5 text-xs text-red-300 hover:bg-red-500/20 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {levelTab === 'campaign' && (
-              <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSelectLevel(Math.max(1, currentLevel.id - 1))
-                  }
-                  disabled={currentLevel.isCustom || currentLevel.id <= 1}
-                  className="flex items-center gap-1 text-xs font-medium text-slate-300 hover:text-white disabled:opacity-40 cursor-pointer"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  <span>Previous</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSelectLevel(
-                      Math.min(levels.length, currentLevel.id + 1)
-                    )
-                  }
-                  disabled={
-                    currentLevel.isCustom || currentLevel.id >= levels.length
-                  }
-                  className="flex items-center gap-1 text-xs font-medium text-slate-300 hover:text-white disabled:opacity-40 cursor-pointer"
-                >
-                  <span>Next</span>
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
+        <StageMapModal
+          levels={levels}
+          currentLevel={currentLevel}
+          saveData={saveData}
+          controller={controller}
+          onSelectLevel={handleSelectLevel}
+          onPlayCustomLevel={handlePlayCustomLevel}
+          onOpenEditor={(custom) => controller?.enterMapEditor(custom)}
+          onDeleteCustomLevel={(customId) => controller?.deleteCustomLevel(customId)}
+          onClose={() => setShowLevelSelect(false)}
+        />
       )}
 
       {/* Locker Modal (Cards, Balls, Stadium Light, Weather & Pitches) */}
@@ -2801,6 +2776,84 @@ export const UIManager: React.FC<UIManagerProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* Cửa Hàng Trang Bị (Shop) */}
+      {showShop && (
+        <ShopModal
+          saveData={saveData}
+          onBuyItem={(id) =>
+            controller?.purchaseShopItem(id) ?? {
+              ok: false,
+              message: 'Game chưa sẵn sàng.',
+            }
+          }
+          onOpenGiftBox={() =>
+            controller?.openGiftBox() ?? {
+              ok: false,
+              summary: 'Game chưa sẵn sàng.',
+            }
+          }
+          onEquipItem={(kind, itemId) => {
+            if (kind === 'player') controller?.selectPlayerVersion(itemId);
+            if (kind === 'ball') controller?.selectBallVersion(itemId);
+            if (kind === 'pitch') controller?.selectPitchTheme(itemId);
+          }}
+          onClose={() => setShowShop(false)}
+        />
+      )}
+
+      {/* Điểm Danh Hằng Ngày */}
+      {showCheckIn && (
+        <CheckInModal
+          saveData={saveData}
+          onClaim={() =>
+            controller?.claimDailyCheckIn() ?? {
+              ok: false,
+              summary: 'Game chưa sẵn sàng.',
+            }
+          }
+          onClose={() => setShowCheckIn(false)}
+        />
+      )}
+
+      {/* Sự Kiện & Nhiệm Vụ */}
+      {showEvents && (
+        <EventsModal
+          saveData={saveData}
+          onClaimEvent={(eventId) =>
+            controller?.claimEventReward(eventId) ?? {
+              ok: false,
+              summary: 'Game chưa sẵn sàng.',
+            }
+          }
+          onClose={() => setShowEvents(false)}
+        />
+      )}
+
+      {/* Phần Tách Riêng: Phòng Giả Lập Captain Tsubasa */}
+      {showTsubasaLab && (
+        <TsubasaSimulatorModal
+          overlayEnabled={tsubasaOverlayEnabled}
+          preferredPlayerId={tsubasaPreferredPlayerId}
+          onToggleOverlay={setTsubasaOverlayEnabled}
+          onChangePreferredPlayer={setTsubasaPreferredPlayerId}
+          onStart3DMatch={(formations) => {
+            setShowTsubasaLab(false);
+            controller?.startTsubasa3DMatch(formations);
+          }}
+          onClose={() => setShowTsubasaLab(false)}
+        />
+      )}
+
+      {/* Radar Nhận Diện Skill Tsubasa trên sân 3D (chỉ bật khi người chơi chọn) */}
+      {tsubasaOverlayEnabled && !isEditor && !isReplay && !showTsubasaLab && (
+        <TsubasaSkillOverlay
+          snapshot={snapshot}
+          preferredPlayerId={tsubasaPreferredPlayerId}
+          onOpenLab={() => setShowTsubasaLab(true)}
+          onDisable={() => setTsubasaOverlayEnabled(false)}
+        />
       )}
     </>
   );

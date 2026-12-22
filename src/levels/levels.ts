@@ -125,7 +125,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 1,
     ballStart: { x: 2.2, z: 2.0 },
     obstacles: [
-      { id: 'b1', x: -3.5, z: -2.5, angleDeg: 74, number: 0, name: 'BOARD', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: 0.65, z: -2.4, angleDeg: 0, number: 6, name: 'KONATE', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 1.95, z: -2.4, angleDeg: 0, number: 4, name: 'VAN DIJK', role: 'defender', teamColor: 'red' },
       { id: 'gk', x: 0.92, z: -7.75, angleDeg: 0, number: 1, name: 'KELLEHER', role: 'keeper', teamColor: 'slate' },
@@ -160,7 +159,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 2,
     ballStart: { x: 1.8, z: 2.8 },
     obstacles: [
-      { id: 'b1', x: -3.2, z: -3.2, angleDeg: 72, number: 0, name: 'BOARD', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: 0.1, z: -2.2, angleDeg: 0, number: 17, name: 'ROMERO', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 1.3, z: -2.2, angleDeg: 0, number: 37, name: 'VAN DE VEN', role: 'defender', teamColor: 'red' },
       { id: 'd3', x: 2.5, z: -2.2, angleDeg: 0, number: 23, name: 'PORRO', role: 'defender', teamColor: 'red' },
@@ -198,8 +196,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 2,
     ballStart: { x: 0, z: 3.6 },
     obstacles: [
-      { id: 'b1', x: -3.7, z: -2.5, angleDeg: 74, number: 0, name: 'BOARD L', role: 'board', teamColor: 'amber' },
-      { id: 'b2', x: 3.7, z: -2.5, angleDeg: -74, number: 0, name: 'BOARD R', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: -1.1, z: -0.6, angleDeg: 0, number: 4, name: 'RUDIGER', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 0.0, z: -0.6, angleDeg: 0, number: 3, name: 'MILITAO', role: 'defender', teamColor: 'red' },
       { id: 'd3', x: 1.1, z: -0.6, angleDeg: 0, number: 2, name: 'CARVAJAL', role: 'defender', teamColor: 'red' },
@@ -773,7 +769,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 1,
     ballStart: { x: 1.6, z: 2.0 },
     obstacles: [
-      { id: 'b1', x: -3.2, z: -3.0, angleDeg: 72, number: 0, name: 'BOARD', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: 0.4, z: -2.0, angleDeg: 0, number: 5, name: 'STONES', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 1.6, z: -2.0, angleDeg: 0, number: 3, name: 'DIAS', role: 'defender', teamColor: 'red' },
     ],
@@ -839,8 +834,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 1,
     ballStart: { x: 2.0, z: 2.2 },
     obstacles: [
-      { id: 'b1', x: -3.6, z: -2.6, angleDeg: 70, number: 0, name: 'BOARD L', role: 'board', teamColor: 'amber' },
-      { id: 'b2', x: 3.6, z: -2.6, angleDeg: -70, number: 0, name: 'BOARD R', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: 0.6, z: -2.0, angleDeg: 0, number: 4, name: 'BERALDO', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 1.8, z: -2.0, angleDeg: 0, number: 51, name: 'PACHO', role: 'defender', teamColor: 'red' },
       { id: 'gk', x: 0.4, z: -7.7, angleDeg: 0, number: 99, name: 'DONNARUMMA', role: 'keeper', teamColor: 'slate' },
@@ -858,7 +851,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 1,
     ballStart: { x: -1.8, z: 2.0 },
     obstacles: [
-      { id: 'b1', x: 3.4, z: -2.8, angleDeg: -72, number: 0, name: 'BOARD R', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: -1.1, z: -2.2, angleDeg: 0, number: 4, name: 'DE LIGT', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 0.0, z: -2.2, angleDeg: 0, number: 15, name: 'YORO', role: 'defender', teamColor: 'red' },
       { id: 'd3', x: 1.1, z: -2.2, angleDeg: 0, number: 6, name: 'MARTINEZ', role: 'defender', teamColor: 'red' },
@@ -876,7 +868,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 2,
     ballStart: { x: 2.0, z: 2.4 },
     obstacles: [
-      { id: 'b1', x: 3.7, z: -2.5, angleDeg: -72, number: 0, name: 'BOARD', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: 0.4, z: -2.0, angleDeg: 0, number: 25, name: 'AKANJI', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 1.6, z: -2.0, angleDeg: 0, number: 6, name: 'AKE', role: 'defender', teamColor: 'red' },
     ],
@@ -910,7 +901,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 2,
     ballStart: { x: -1.4, z: 2.6 },
     obstacles: [
-      { id: 'b1', x: -3.5, z: -2.6, angleDeg: 72, number: 0, name: 'BOARD', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: -1.2, z: -2.0, angleDeg: 0, number: 4, name: 'SCHLOTTERBECK', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 0.0, z: -2.0, angleDeg: 0, number: 15, name: 'HUMMELS', role: 'defender', teamColor: 'red' },
       { id: 'gk', x: -0.35, z: -7.75, angleDeg: 0, number: 1, name: 'KOBEL', role: 'keeper', teamColor: 'slate' },
@@ -928,8 +918,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 2,
     ballStart: { x: 0.0, z: 3.0 },
     obstacles: [
-      { id: 'b1', x: -3.6, z: -2.4, angleDeg: 72, number: 0, name: 'BOARD L', role: 'board', teamColor: 'amber' },
-      { id: 'b2', x: 3.6, z: -2.4, angleDeg: -72, number: 0, name: 'BOARD R', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: -1.1, z: -1.2, angleDeg: 0, number: 5, name: 'FRIMPONG', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 0.0, z: -1.2, angleDeg: 0, number: 4, name: 'TAH', role: 'defender', teamColor: 'red' },
       { id: 'd3', x: 1.1, z: -1.2, angleDeg: 0, number: 3, name: 'HINCAPIE', role: 'defender', teamColor: 'red' },
@@ -1095,8 +1083,6 @@ export const LEVELS: LevelData[] = [
     parRepositions: 2,
     ballStart: { x: 1.2, z: 3.0 },
     obstacles: [
-      { id: 'b1', x: -3.5, z: -2.6, angleDeg: 72, number: 0, name: 'BOARD L', role: 'board', teamColor: 'amber' },
-      { id: 'b2', x: 3.5, z: -2.6, angleDeg: -72, number: 0, name: 'BOARD R', role: 'board', teamColor: 'amber' },
       { id: 'd1', x: -1.2, z: -1.2, angleDeg: 0, number: 4, name: 'ARAUJO', role: 'defender', teamColor: 'red' },
       { id: 'd2', x: 0.0, z: -1.2, angleDeg: 0, number: 2, name: 'CUBARSI', role: 'defender', teamColor: 'red' },
       { id: 'd3', x: 1.2, z: -1.2, angleDeg: 0, number: 23, name: 'KOUNDE', role: 'defender', teamColor: 'red' },
@@ -1257,7 +1243,7 @@ export const LEVELS: LevelData[] = [
       {
         id: 'gk',
         x: 0.0,
-        z: -7.65,
+        z: -18.4,
         angleDeg: 0,
         number: 1,
         name: 'NEUER',
@@ -1386,7 +1372,7 @@ export const LEVELS: LevelData[] = [
       {
         id: 'gk',
         x: 0.0,
-        z: -7.65,
+        z: -18.4,
         angleDeg: 0,
         number: 1,
         name: 'ALISSON',

@@ -425,7 +425,7 @@ export class PhysicsEngine {
         keeperDiveSpeed > 0 &&
         !goalAlreadyScored &&
         ball.vz < -2.2 &&
-        ball.z < -2.8 &&
+        ball.z < -6.8 &&
         ball.z > TARGET_GOAL_Z - 0.15;
       const southThreat =
         dualGoal &&
@@ -434,7 +434,7 @@ export class PhysicsEngine {
         keeperDiveSpeed > 0 &&
         !goalAlreadyScored &&
         ball.vz > 2.2 &&
-        ball.z > 2.8 &&
+        ball.z > 6.8 &&
         ball.z < -TARGET_GOAL_Z + 0.15;
 
       if (northThreat || southThreat) {

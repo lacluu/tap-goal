@@ -57,21 +57,21 @@ export const TrophyLeaderboardModal: React.FC<TrophyLeaderboardModalProps> = ({
       kind: 'Card',
       name: `${p.name} #${p.number}`,
       req: p.unlock!.label,
-      unlocked: isUnlockSatisfied(p.unlock, saveData),
+      unlocked: isUnlockSatisfied(p.unlock, saveData, p.id),
     })),
     ...BALL_VERSIONS.filter((b) => b.unlock).map((b) => ({
       id: `b_${b.id}`,
       kind: 'Ball',
       name: b.name,
       req: b.unlock!.label,
-      unlocked: isUnlockSatisfied(b.unlock, saveData),
+      unlocked: isUnlockSatisfied(b.unlock, saveData, b.id),
     })),
     ...PITCH_THEMES.filter((t) => t.unlock).map((t) => ({
       id: `t_${t.id}`,
       kind: 'Pitch',
       name: t.name,
       req: t.unlock!.label,
-      unlocked: isUnlockSatisfied(t.unlock, saveData),
+      unlocked: isUnlockSatisfied(t.unlock, saveData, t.id),
     })),
   ];
 

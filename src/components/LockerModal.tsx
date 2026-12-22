@@ -22,6 +22,14 @@ import {
   WEATHER_MODE_DEFS,
   isUnlockSatisfied,
 } from '../catalog/items';
+import {
+  FO4_PLAYERS,
+  getFo4Club,
+  getFo4League,
+  getFo4Season,
+  toFo4PlayerVersionDef,
+} from '../catalog/fo4Catalog';
+import { Fo4PaperCard } from './Fo4PaperCard';
 import { SaveData, StadiumLightingId, WeatherModeId } from '../types/game';
 
 interface LockerModalProps {
@@ -92,7 +100,12 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             }`}
           >
             <Shirt className="h-4 w-4" />
-            <span>Striker Cards ({PLAYER_VERSIONS.length})</span>
+            <span>
+              Striker Cards (
+              {PLAYER_VERSIONS.length +
+                FO4_PLAYERS.filter((p) => saveData.ownedItemIds?.includes(p.id)).length}
+              )
+            </span>
           </button>
           <button
             type="button"
@@ -124,7 +137,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             {PLAYER_VERSIONS.map((p) => {
               const active = p.id === selectedPlayerId;
-              const unlocked = isUnlockSatisfied(p.unlock, saveData);
+              const unlocked = isUnlockSatisfied(p.unlock, saveData, p.id);
               const ink = p.textColor ?? '#FFFFFF';
               return (
                 <button
@@ -179,6 +192,50 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                 </button>
               );
             })}
+
+            {FO4_PLAYERS.filter((fp) => saveData.ownedItemIds?.includes(fp.id)).map((fp) => {
+              const p = toFo4PlayerVersionDef(fp);
+              const season = getFo4Season(fp.seasonCode);
+              const club = getFo4Club(fp.clubId);
+              const league = getFo4League(fp.leagueId);
+              const active = p.id === selectedPlayerId;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onSelectPlayer(p.id)}
+                  className={`flex items-center gap-3.5 rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                    active
+                      ? 'border-blue-500 bg-blue-500/15'
+                      : 'border-white/10 bg-[#0F1115] hover:border-white/25 hover:bg-[#1B1F27]'
+                  }`}
+                >
+                  <div className="shrink-0">
+                    <Fo4PaperCard
+                      player={fp}
+                      season={season}
+                      club={club}
+                      league={league}
+                      compact
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-lg font-bold text-white truncate">
+                        {fp.name} #{fp.number}
+                      </span>
+                      {active && <Check className="h-4 w-4 shrink-0 text-emerald-400" />}
+                    </div>
+                    <p className="text-xs font-medium text-amber-300">
+                      {season.shortBadge} · {season.label} ({fp.year})
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-400 truncate">
+                      {club.name} · {league.name} · OVR {fp.ovr}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -186,7 +243,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             {BALL_VERSIONS.map((b) => {
               const active = b.id === selectedBallId;
-              const unlocked = isUnlockSatisfied(b.unlock, saveData);
+              const unlocked = isUnlockSatisfied(b.unlock, saveData, b.id);
               return (
                 <button
                   key={b.id}
@@ -386,7 +443,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {PITCH_THEMES.map((pt) => {
                 const active = pt.id === selectedPitchId;
-                const unlocked = isUnlockSatisfied(pt.unlock, saveData);
+                const unlocked = isUnlockSatisfied(pt.unlock, saveData, pt.id);
                 return (
                   <button
                     key={pt.id}

@@ -140,7 +140,7 @@ export function createPitchMatTexture(
   ctx.lineTo(pitchLeft + pitchW, midY);
   ctx.stroke();
 
-  const centerR = 1.95 * pxPerUnitX;
+  const centerR = 3.85 * pxPerUnitX;
   ctx.beginPath();
   ctx.arc(midX, midY, centerR, 0, Math.PI * 2);
   ctx.stroke();
@@ -149,12 +149,12 @@ export function createPitchMatTexture(
   ctx.arc(midX, midY, 14, 0, Math.PI * 2);
   ctx.fill();
 
-  const penW = 6.2 * pxPerUnitX;
-  const penH = 2.6 * pxPerUnitZ;
-  const sixW = 3.6 * pxPerUnitX;
-  const sixH = 1.05 * pxPerUnitZ;
-  const penSpotDist = 1.85 * pxPerUnitZ;
-  const arcR = 1.3 * pxPerUnitX;
+  const penW = 12.2 * pxPerUnitX;
+  const penH = 5.4 * pxPerUnitZ;
+  const sixW = 6.6 * pxPerUnitX;
+  const sixH = 2.15 * pxPerUnitZ;
+  const penSpotDist = 3.7 * pxPerUnitZ;
+  const arcR = 2.55 * pxPerUnitX;
 
   ctx.strokeRect(midX - penW / 2, pitchTop, penW, penH);
   ctx.strokeRect(midX - sixW / 2, pitchTop, sixW, sixH);
