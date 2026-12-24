@@ -383,6 +383,11 @@ export class PaperPlayerController {
     this.strikerRig.setCompression(0, this.snapTilt, this.snapLunge);
   }
 
+  triggerStrikerBounce(impactSpeed: number) {
+    this.snapTiltVel -= Math.min(9.5, Math.max(2.6, impactSpeed * 0.65));
+    this.snapLungeVel -= Math.min(2.2, Math.max(0.5, impactSpeed * 0.14));
+  }
+
   updateObstacleTransform(
     index: number,
     x: number,

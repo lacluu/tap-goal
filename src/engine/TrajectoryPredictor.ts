@@ -36,7 +36,9 @@ export class TrajectoryPredictor {
     technique: ShotTechnique = 'standard',
     goalTargets: GoalTargetDef[] = [],
     motionStartTime = 0,
-    keeperDiveSpeed = 0
+    keeperDiveSpeed = 0,
+    dualGoal = false,
+    activeKickerCollider: CardCollider | null = null
   ): TrajectoryResult {
     const impulse = this.engine.computeShotImpulse(
       strikerX,
@@ -81,6 +83,17 @@ export class TrajectoryPredictor {
       tiltVelX: 0,
       tiltVelZ: 0,
     }));
+    const simKickerCollider: CardCollider | null = activeKickerCollider
+      ? {
+          ...activeKickerCollider,
+          diveX: 0,
+          hitFlash: 0,
+          tiltX: 0,
+          tiltZ: 0,
+          tiltVelX: 0,
+          tiltVelZ: 0,
+        }
+      : null;
 
     const points: Vec3[] = [{ x: ball.x, y: ball.y, z: ball.z }];
     const rebounds: Vec3[] = [];
@@ -107,7 +120,9 @@ export class TrajectoryPredictor {
         goalTargets,
         hitTargets,
         motionStartTime + ft,
-        keeperDiveSpeed
+        keeperDiveSpeed,
+        dualGoal,
+        simKickerCollider
       );
 
       let pushedThisStep = false;

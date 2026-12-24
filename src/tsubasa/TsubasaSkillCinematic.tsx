@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FastForward, Volume2, VolumeX } from 'lucide-react';
 import { getSkillEffectSpec } from './effectsSpec';
+import {
+  createElementalParticleSeeds,
+  drawArchetypeOverlayMotif,
+  drawElementalParticle,
+  drawMangaHalftoneCorners,
+} from './elementalParticles';
 import { TsubasaPlayerDef, TsubasaSkillDef } from './types';
 
 interface TsubasaSkillCinematicProps {
@@ -112,13 +118,10 @@ export const TsubasaSkillCinematic: React.FC<TsubasaSkillCinematicProps> = ({
     const startMs = performance.now();
     let rafId = 0;
 
-    // Hạt năng lượng cố định (deterministic seed)
-    const particles = Array.from({ length: 64 }, (_, i) => ({
-      angle: (i / 64) * Math.PI * 2 + (i % 5) * 0.17,
-      radius: 40 + ((i * 37) % 340),
-      speed: 0.9 + ((i * 19) % 100) / 55,
-      size: 2 + (i % 4) * 1.4,
-    }));
+    // Hạt năng lượng nguyên tố cố định (deterministic seed)
+    const particles = createElementalParticleSeeds(
+      Math.max(64, spec.pitchVfx.particleCount + 24)
+    );
 
     const render = (now: number) => {
       const elapsed = (now - startMs) / 1000;
@@ -168,106 +171,45 @@ export const TsubasaSkillCinematic: React.FC<TsubasaSkillCinematicProps> = ({
       }
       ctx.restore();
 
-      // 3. Hiệu ứng đặc trưng riêng từng archetype
-      if (spec.archetype === 'tiger' || spec.archetype === 'fire') {
-        // Vết cào mãnh hổ hoặc dải lửa cuộn chéo
-        const slashAlpha = currentAct === 1 ? 0.35 : 0.85;
-        ctx.save();
-        ctx.globalAlpha = slashAlpha;
-        ctx.strokeStyle = spec.primaryColor;
-        ctx.shadowColor = spec.primaryColor;
-        ctx.shadowBlur = 24;
-        for (let k = -1; k <= 1; k++) {
-          const offset = k * 34;
-          const slide = Math.sin(elapsed * 5 + k) * 40;
-          ctx.lineWidth = spec.archetype === 'tiger' ? 12 : 9;
-          ctx.beginPath();
-          ctx.moveTo(cx - 260 + slide, cy - 120 + offset);
-          ctx.quadraticCurveTo(cx + slide * 0.3, cy + offset + 30, cx + 260 + slide, cy + 90 + offset);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
+      // 3. Manga halftone corners + Hiệu ứng đặc trưng riêng từng archetype
+      drawMangaHalftoneCorners(ctx, w, h, spec.primaryColor, currentAct === 3 ? 0.34 : 0.22);
+      drawArchetypeOverlayMotif(
+        ctx,
+        w,
+        h,
+        spec,
+        elapsed,
+        currentAct === 1 ? 0.55 : currentAct === 2 ? 0.9 : 1.1,
+        false
+      );
 
-      if (spec.archetype === 'raiju' || spec.archetype === 'tornado') {
-        // Tia sét hoặc lốc xoáy kép
-        ctx.save();
-        ctx.strokeStyle = spec.primaryColor;
-        ctx.shadowColor = spec.primaryColor;
-        ctx.shadowBlur = 20;
-        ctx.lineWidth = 4;
-        for (let b = 0; b < 5; b++) {
-          const baseAngle = elapsed * 2.4 + (b * Math.PI * 2) / 5;
-          ctx.beginPath();
-          for (let seg = 0; seg <= 8; seg++) {
-            const r = 45 + seg * 38;
-            const jitter =
-              spec.archetype === 'raiju'
-                ? Math.sin(now * 0.04 + seg * 7 + b * 3) * 26
-                : Math.sin(seg * 1.1 + elapsed * 7) * 32;
-            const px = cx + Math.cos(baseAngle + seg * 0.14) * r + jitter;
-            const py = cy + Math.sin(baseAngle + seg * 0.14) * r * 0.68;
-            if (seg === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-          }
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      if (spec.archetype === 'razor' || spec.archetype === 'boomerang' || spec.archetype === 'flying_drive') {
-        // Cung lưỡi dao / đường cong xoáy cực gắt
-        ctx.save();
-        ctx.strokeStyle = spec.primaryColor;
-        ctx.shadowColor = spec.primaryColor;
-        ctx.shadowBlur = 22;
-        for (let rIdx = 0; rIdx < 3; rIdx++) {
-          const rad = 110 + rIdx * 52;
-          const rot = elapsed * (2.2 + rIdx * 0.5);
-          ctx.lineWidth = 10 - rIdx * 2.5;
-          ctx.beginPath();
-          ctx.arc(cx, cy, rad, rot, rot + Math.PI * 0.72);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      if (spec.archetype === 'drive' || spec.archetype === 'chip' || spec.archetype === 'miracle') {
-        // Quỹ đạo cầu vồng Drop / Loop biểu trưng
-        ctx.save();
-        ctx.strokeStyle = spec.primaryColor;
-        ctx.shadowColor = spec.primaryColor;
-        ctx.shadowBlur = 18;
-        ctx.lineWidth = 6;
-        ctx.beginPath();
-        for (let i = 0; i <= 40; i++) {
-          const t = i / 40;
-          const px = 90 + t * (w - 180);
-          const py =
-            h * 0.74 -
-            Math.sin(t * Math.PI) * 210 +
-            Math.pow(t, 3) * (spec.archetype === 'drive' ? 95 : 25);
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // 4. Hạt năng lượng hội tụ vào bóng (Act 1-2) rồi bung ra (Act 3)
+      // 4. Hạt năng lượng nguyên tố hội tụ vào bóng (Act 1-2) rồi bung ra (Act 3)
       particles.forEach((p) => {
         const radial =
           currentAct === 3
-            ? p.radius + (u - 0.72) * 1400 * p.speed
-            : Math.max(26, p.radius * (1.2 - u * 0.85));
-        const a = p.angle + elapsed * p.speed * (currentAct === 2 ? 2.2 : 0.8);
+            ? p.radius * 0.55 + (u - 0.72) * 1550 * p.speed
+            : Math.max(30, p.radius * (1.2 - u * 0.85));
+        const a = p.angle + elapsed * p.speed * (currentAct === 2 ? 2.4 : 0.85);
         const px = cx + Math.cos(a) * radial;
         const py = cy + Math.sin(a) * radial * 0.72;
-        ctx.fillStyle = p.size > 4 ? '#FFFFFF' : spec.primaryColor;
-        ctx.globalAlpha = 0.8;
-        ctx.beginPath();
-        ctx.arc(px, py, p.size, 0, Math.PI * 2);
-        ctx.fill();
+        const particleAngle =
+          spec.auraParticleStyle === 'slash' || spec.auraParticleStyle === 'droplet'
+            ? a + Math.PI / 2
+            : elapsed * 3.4 + p.phase;
+
+        drawElementalParticle(
+          ctx,
+          px,
+          py,
+          p.size * (currentAct === 3 ? 1.3 : 1),
+          particleAngle,
+          spec.auraParticleStyle,
+          spec.primaryColor,
+          spec.secondaryColor,
+          spec.coreColor,
+          elapsed,
+          0.9
+        );
       });
       ctx.globalAlpha = 1;
 
@@ -398,13 +340,13 @@ export const TsubasaSkillCinematic: React.FC<TsubasaSkillCinematicProps> = ({
         className="h-full w-full object-cover"
       />
 
-      {/* Overlay Typography đồng bộ 3 hồi */}
+      {/* Overlay Typography đồng bộ 3 hồi + Manga Japanese Popups */}
       <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-6 sm:p-10">
         {/* Top bar */}
         <div className="flex items-start justify-between gap-4">
-          <div className="rounded-xl border border-white/15 bg-black/55 px-4 py-2 backdrop-blur-md">
+          <div className="border-2 bg-black/75 px-4 py-2 shadow-[4px_4px_0_#000] backdrop-blur-md" style={{ borderColor: spec.primaryColor }}>
             <p className="text-xs font-medium text-slate-300">
-              {player.name} · #{player.number} · {player.team}
+              {player.name} · #{player.number} · {player.team} · {spec.elementLabel}
             </p>
             <p className="mt-0.5 text-sm font-semibold text-white">
               Hồi {act}/3 — {actSubtitle}
@@ -431,22 +373,65 @@ export const TsubasaSkillCinematic: React.FC<TsubasaSkillCinematicProps> = ({
           </div>
         </div>
 
-        {/* Center/Bottom Dramatic Skill Title Slam */}
+        {/* Dynamic Act-Synced Comic Japanese SFX Popups */}
+        <div key={`act-sfx-${act}`} className="relative flex flex-1 items-center justify-between px-2 sm:px-8">
+          <div className="animate-sfx-left hidden sm:block">
+            <div className="relative inline-flex items-center justify-center px-6 py-4">
+              <svg viewBox="0 0 220 110" className="absolute inset-0 h-full w-full drop-shadow-[0_6px_14px_rgba(0,0,0,0.85)]" aria-hidden="true">
+                <polygon
+                  points="16,24 44,6 68,20 108,2 134,18 178,4 202,28 214,56 196,82 206,104 162,92 132,108 94,90 54,106 32,84 6,72 20,46"
+                  fill="#090D16"
+                  stroke={spec.primaryColor}
+                  strokeWidth="4"
+                />
+              </svg>
+              <span
+                className="font-manga-jp relative z-10 text-2xl font-black italic md:text-3xl"
+                style={{
+                  color: spec.coreColor,
+                  textShadow: `3px 3px 0 #000, 0 0 18px ${spec.primaryColor}`,
+                }}
+              >
+                {spec.japaneseSfx[act - 1]}
+              </span>
+            </div>
+          </div>
+
+          <div className="animate-sfx-right ml-auto">
+            <div
+              className="border-2 bg-[#0A0E17]/92 px-4 py-2 shadow-[6px_6px_0_#000]"
+              style={{ borderColor: spec.primaryColor }}
+            >
+              <p
+                className="font-manga-jp text-2xl font-black italic tracking-widest sm:text-4xl"
+                style={{
+                  color: spec.primaryColor,
+                  textShadow: '3px 3px 0 #000',
+                }}
+              >
+                {act === 3 ? spec.japaneseCallout : spec.japaneseSfx[act - 1]}
+              </p>
+              <p className="text-[11px] font-bold text-slate-200">{spec.elementLabel}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Center/Bottom Dramatic Comic Skill Title Slam */}
         <div className="space-y-4">
           <div className="text-center">
             {skill.japaneseName && (
               <p
-                className="text-lg font-bold tracking-[0.22em] text-white/90 sm:text-2xl"
-                style={{ textShadow: `0 0 24px ${spec.primaryColor}` }}
+                className="font-manga-jp text-xl font-black tracking-[0.2em] text-white sm:text-3xl"
+                style={{ textShadow: `3px 3px 0 #000, 0 0 24px ${spec.primaryColor}` }}
               >
-                {skill.japaneseName}
+                {skill.japaneseName}!!
               </p>
             )}
             <h2
               className="mt-1 font-display text-5xl font-extrabold italic tracking-wide sm:text-7xl"
               style={{
                 color: act === 3 ? '#FFFFFF' : spec.primaryColor,
-                textShadow: `0 0 36px ${spec.primaryColor}, 0 6px 24px rgba(0,0,0,0.9)`,
+                textShadow: `4px 4px 0 #000, 0 0 36px ${spec.primaryColor}, 0 6px 24px rgba(0,0,0,0.9)`,
               }}
             >
               {skill.name.toUpperCase()}!

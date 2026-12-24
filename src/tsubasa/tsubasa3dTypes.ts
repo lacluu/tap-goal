@@ -60,6 +60,8 @@ export interface Tsubasa3DMatchSnapshot {
   homePresetLabel: string;
   awayPresetLabel: string;
   activeSkillTrailHex: string | null;
+  activeSkillId: string | null;
+  activeSkillPlayerId: string | null;
 }
 
 export const TSUBASA_3D_MAX_TURNS = 40;
@@ -91,5 +93,7 @@ export function createInitialTsubasa3DSnapshot(): Tsubasa3DMatchSnapshot {
     homePresetLabel: '2-2-1',
     awayPresetLabel: '2-2-1',
     activeSkillTrailHex: null,
+    activeSkillId: null,
+    activeSkillPlayerId: null,
   };
 }

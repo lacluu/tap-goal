@@ -103,9 +103,34 @@ export type SetPieceType =
   | 'corner_kick'
   | 'goal_kick';
 
+export type SkillElementType =
+  | 'fire'
+  | 'lightning'
+  | 'wind'
+  | 'water'
+  | 'blade'
+  | 'ice'
+  | 'star'
+  | 'void';
+
+export type AuraParticleStyle =
+  | 'ember'
+  | 'spark'
+  | 'vortex'
+  | 'droplet'
+  | 'slash'
+  | 'snowflake'
+  | 'star'
+  | 'glitch';
+
 export interface SkillEffectSpec {
   skillId: string;
   archetype: SkillEffectArchetype;
+  element: SkillElementType;
+  elementLabel: string;
+  auraParticleStyle: AuraParticleStyle;
+  japaneseCallout: string;
+  japaneseSfx: [string, string, string];
   recommendedDurationSec: number; // 5..10s
   primaryColor: string;
   secondaryColor: string;

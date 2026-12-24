@@ -1,12 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Flame, X } from 'lucide-react';
+import { Film, Flame, Sparkles, X } from 'lucide-react';
 import { GameSnapshot } from '../managers/GameStateManager';
+import { getSkillEffectSpec } from './effectsSpec';
 import { recognizeTsubasaSkill, telemetryFromGameSnapshot } from './skillRecognizer';
+import { TsubasaAnimeVfxOverlay } from './TsubasaAnimeVfxOverlay';
+import { TsubasaSkillCinematic } from './TsubasaSkillCinematic';
 import { SkillRecognitionResult } from './types';
 
 interface TsubasaSkillOverlayProps {
   snapshot: GameSnapshot;
   preferredPlayerId: string | null;
+  muted?: boolean;
+  onToggleMute?: () => void;
+  onVisualSkillChange?: (skillId: string | null) => void;
   onOpenLab: () => void;
   onDisable: () => void;
 }
@@ -14,6 +20,9 @@ interface TsubasaSkillOverlayProps {
 export const TsubasaSkillOverlay: React.FC<TsubasaSkillOverlayProps> = ({
   snapshot,
   preferredPlayerId,
+  muted = false,
+  onToggleMute,
+  onVisualSkillChange,
   onOpenLab,
   onDisable,
 }) => {
@@ -27,8 +36,10 @@ export const TsubasaSkillOverlay: React.FC<TsubasaSkillOverlayProps> = ({
   });
   const [liveResult, setLiveResult] = useState<SkillRecognitionResult | null>(null);
   const [calloutVisible, setCalloutVisible] = useState(false);
+  const [triggerKey, setTriggerKey] = useState(0);
+  const [cutInEnabled, setCutInEnabled] = useState(false);
+  const [activeCutIn, setActiveCutIn] = useState<SkillRecognitionResult | null>(null);
 
-  // Theo dõi thông số trước khi bóng rời chân (không can thiệp vào vật lý game gốc)
   useEffect(() => {
     if (
       snapshot.state === 'AIMING' ||
@@ -52,8 +63,19 @@ export const TsubasaSkillOverlay: React.FC<TsubasaSkillOverlayProps> = ({
       const detected = recognizeTsubasaSkill(telemetry, preferredPlayerId);
       setLiveResult(detected);
       setCalloutVisible(true);
-      const timer = window.setTimeout(() => setCalloutVisible(false), 3800);
+      setTriggerKey((k) => k + 1);
+      onVisualSkillChange?.(detected.topMatch.skill.id);
+
+      if (cutInEnabled && detected.topMatch.confidence >= 65) {
+        setActiveCutIn(detected);
+      }
+
+      const timer = window.setTimeout(() => setCalloutVisible(false), 3600);
       return () => window.clearTimeout(timer);
+    }
+
+    if (snapshot.state === 'AIMING' || snapshot.state === 'PLACING') {
+      onVisualSkillChange?.(null);
     }
   }, [
     snapshot.state,
@@ -63,7 +85,15 @@ export const TsubasaSkillOverlay: React.FC<TsubasaSkillOverlayProps> = ({
     snapshot.strikerEdgeOffset,
     snapshot.shotTechnique,
     preferredPlayerId,
+    cutInEnabled,
+    onVisualSkillChange,
   ]);
+
+  useEffect(() => {
+    return () => {
+      onVisualSkillChange?.(null);
+    };
+  }, [onVisualSkillChange]);
 
   const previewResult = recognizeTsubasaSkill(
     telemetryFromGameSnapshot({
@@ -77,75 +107,117 @@ export const TsubasaSkillOverlay: React.FC<TsubasaSkillOverlayProps> = ({
   );
 
   const displayed = calloutVisible && liveResult ? liveResult : previewResult;
+  const displayedSpec = getSkillEffectSpec(displayed.topMatch.skill.id);
+
+  const handleManualAuraTrigger = () => {
+    setLiveResult(previewResult);
+    setCalloutVisible(true);
+    setTriggerKey((k) => k + 1);
+    onVisualSkillChange?.(previewResult.topMatch.skill.id);
+    if (cutInEnabled) {
+      setActiveCutIn(previewResult);
+    }
+  };
 
   return (
     <>
-      {/* Góc phải nhỏ gọn: đọc dự đoán skill trực tiếp khi người chơi đang ngắm */}
-      <div className="pointer-events-auto fixed left-4 top-20 z-20 hidden w-60 rounded-xl border border-white/12 bg-[#12161F]/90 p-3 shadow-lg backdrop-blur-md md:block">
+      <div
+        className="broadcast-glass pointer-events-auto fixed left-4 top-[68px] z-20 hidden w-64 rounded-2xl p-3.5 md:block"
+        style={{
+          borderColor: `${displayedSpec.primaryColor}55`,
+          boxShadow: `0 12px 32px rgba(0, 0, 0, 0.55), inset 0 1px 0 ${displayedSpec.primaryColor}33`,
+        }}
+      >
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={onOpenLab}
-            className="flex items-center gap-1.5 text-left text-[11px] font-semibold text-sky-300 hover:text-sky-200 cursor-pointer"
+            className="flex items-center gap-1.5 text-left text-[11px] font-bold text-sky-300 hover:text-sky-200 cursor-pointer"
           >
             <Flame className="h-3.5 w-3.5 text-orange-400" />
-            <span>Tsubasa Skill Radar</span>
+            <span>Tsubasa Skill Mode</span>
           </button>
           <button
             type="button"
             onClick={onDisable}
             title="Tắt nhận diện Tsubasa trên sân 3D"
-            className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+            className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
         <div className="mt-2">
-          <p
-            className="font-display text-lg font-extrabold leading-tight tracking-wide"
-            style={{ color: displayed.topMatch.skill.auraHex }}
-          >
-            {displayed.topMatch.skill.name}
-          </p>
+          <div className="flex items-baseline justify-between gap-2">
+            <p
+              className="truncate font-display text-lg font-extrabold leading-tight tracking-wide"
+              style={{ color: displayed.topMatch.skill.auraHex }}
+            >
+              {displayed.topMatch.skill.name}
+            </p>
+            <span className="shrink-0 font-mono text-xs font-extrabold tabular-nums text-white">
+              {displayed.topMatch.confidence}%
+            </span>
+          </div>
+
+          {displayed.topMatch.skill.japaneseName && (
+            <p className="font-manga-jp mt-0.5 text-[11px] font-bold text-slate-200">
+              {displayed.topMatch.skill.japaneseName}
+            </p>
+          )}
+
           <p className="mt-0.5 text-[11px] text-slate-300">
             {displayed.topMatch.player.name} #{displayed.topMatch.player.number}
             <span className="mx-1 text-slate-500">·</span>
-            <span className="font-mono tabular-nums text-white">
-              {displayed.topMatch.confidence}%
-            </span>
+            <span className="font-medium text-slate-200">{displayedSpec.elementLabel}</span>
           </p>
-          <p className="mt-1 text-[10px] leading-snug text-slate-400">
-            {displayed.topMatch.skill.viName}
-          </p>
+        </div>
+
+        <div className="mt-2.5 flex items-center gap-1.5 border-t border-white/10 pt-2.5">
+          <button
+            type="button"
+            onClick={handleManualAuraTrigger}
+            className="flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold text-slate-950 transition-transform active:scale-95 cursor-pointer whitespace-nowrap"
+            style={{ backgroundColor: displayedSpec.primaryColor }}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Kích hoạt Aura</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCutInEnabled((v) => !v)}
+            title="Phát video Cut-in 5-10s khi tung chiêu khớp >= 65%"
+            className={`flex min-h-[34px] items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              cutInEnabled
+                ? 'border-orange-400/60 bg-orange-500/20 text-orange-200'
+                : 'border-white/15 bg-white/5 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Film className="h-3 w-3" />
+            <span>Cut-in</span>
+          </button>
         </div>
       </div>
 
-      {/* Hiệu ứng hô chiêu anime khi cú sút được tung ra */}
-      {calloutVisible && liveResult && (
-        <div className="pointer-events-none fixed inset-x-0 top-32 z-30 flex justify-center px-4">
-          <div
-            className="animate-goal-pop rounded-xl border bg-[#0E131D]/94 px-6 py-3 text-center shadow-2xl backdrop-blur-md"
-            style={{ borderColor: liveResult.topMatch.skill.auraHex }}
-          >
-            <p className="text-[11px] font-medium text-slate-300">
-              {liveResult.topMatch.player.name} · #{liveResult.topMatch.player.number}{' '}
-              <span className="mx-1 text-slate-500">·</span>
-              <span className="font-mono tabular-nums text-white">
-                Khớp {liveResult.topMatch.confidence}%
-              </span>
-            </p>
-            <p
-              className="mt-0.5 font-display text-3xl font-extrabold italic tracking-wide sm:text-4xl"
-              style={{ color: liveResult.topMatch.skill.auraHex }}
-            >
-              {liveResult.topMatch.skill.name.toUpperCase()}!
-            </p>
-            <p className="mt-0.5 text-xs text-slate-200">
-              “{liveResult.topMatch.skill.quote}”
-            </p>
-          </div>
-        </div>
+      {calloutVisible && liveResult && !activeCutIn && (
+        <TsubasaAnimeVfxOverlay
+          player={liveResult.topMatch.player}
+          skill={liveResult.topMatch.skill}
+          confidence={liveResult.topMatch.confidence}
+          triggerKey={triggerKey}
+          durationMs={3400}
+          onComplete={() => setCalloutVisible(false)}
+        />
+      )}
+
+      {activeCutIn && (
+        <TsubasaSkillCinematic
+          player={activeCutIn.topMatch.player}
+          skill={activeCutIn.topMatch.skill}
+          muted={muted}
+          onToggleMute={() => onToggleMute?.()}
+          onComplete={() => setActiveCutIn(null)}
+        />
       )}
     </>
   );

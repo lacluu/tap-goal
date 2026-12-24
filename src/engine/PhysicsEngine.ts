@@ -12,6 +12,7 @@ import {
   MAX_SHOT_SPEED,
   MAX_SPIN,
   MIN_SHOT_SPEED,
+  PITCH_WIDTH,
   PhysicsEvent,
   ROLLING_FRICTION,
   SPIN_DECAY,
@@ -231,7 +232,8 @@ export class PhysicsEngine {
     goalTargets: GoalTargetDef[] = [],
     motionStartTime = 0,
     keeperDiveSpeed = 0,
-    dualGoal = false
+    dualGoal = false,
+    activeKickerCollider: CardCollider | null = null
   ): {
     isMoving: boolean;
     scored: boolean;
@@ -267,7 +269,8 @@ export class PhysicsEngine {
         this.hitTargetsThisShot,
         motionStartTime + this.flightTime,
         keeperDiveSpeed,
-        dualGoal
+        dualGoal,
+        activeKickerCollider
       );
       if (res.scored) {
         scored = true;
@@ -311,7 +314,8 @@ export class PhysicsEngine {
     hitTargetIds?: Set<string>,
     motionTime = 0,
     keeperDiveSpeed = 0,
-    dualGoal = false
+    dualGoal = false,
+    activeKickerCollider: CardCollider | null = null
   ): {
     scored: boolean;
     scoredGoalSide?: 'north' | 'south';
@@ -425,7 +429,7 @@ export class PhysicsEngine {
         keeperDiveSpeed > 0 &&
         !goalAlreadyScored &&
         ball.vz < -2.2 &&
-        ball.z < -6.8 &&
+        ball.z < TARGET_GOAL_Z + 8.5 &&
         ball.z > TARGET_GOAL_Z - 0.15;
       const southThreat =
         dualGoal &&
@@ -434,7 +438,7 @@ export class PhysicsEngine {
         keeperDiveSpeed > 0 &&
         !goalAlreadyScored &&
         ball.vz > 2.2 &&
-        ball.z > 6.8 &&
+        ball.z > -TARGET_GOAL_Z - 8.5 &&
         ball.z < -TARGET_GOAL_Z + 0.15;
 
       if (northThreat || southThreat) {
@@ -446,7 +450,8 @@ export class PhysicsEngine {
         c.x = Math.max(-1.55, Math.min(1.55, baseForDive + c.diveX));
         c.tiltZ = Math.max(-0.34, Math.min(0.34, -Math.sign(stepDive || c.diveX) * 0.22));
       } else if (c.motion) {
-        c.x = Math.max(-4.5, Math.min(4.5, c.x));
+        const patrolMaxX = PITCH_WIDTH / 2 - 0.55;
+        c.x = Math.max(-patrolMaxX, Math.min(patrolMaxX, c.x));
       }
 
       if (
@@ -478,6 +483,9 @@ export class PhysicsEngine {
       }
     }
 
+    const liveKickerCollider =
+      activeKickerCollider && flightTime >= 0.05 ? activeKickerCollider : null;
+
     return this.collisionManager.resolveStep(
       ball,
       obstacles,
@@ -487,7 +495,8 @@ export class PhysicsEngine {
       goalBlockers,
       goalTargets,
       hitTargetIds,
-      dualGoal
+      dualGoal,
+      liveKickerCollider
     );
   }
 }

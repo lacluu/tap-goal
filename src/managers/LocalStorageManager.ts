@@ -9,11 +9,19 @@ import {
   WEATHER_MODE_DEFS,
 } from '../catalog/items';
 import {
+  CAREER_QUESTS,
+  DAILY_ACTIVITY_MILESTONES,
   DAILY_CHECKIN_REWARDS,
+  DAILY_MISSIONS,
   GAME_EVENTS,
   GIFT_BOX_ITEM_POOL,
   SHOP_ITEMS,
+  createEmptyDailyMissions,
+  getDailyActivityPoints,
+  getDailyRewardCardDisplayName,
   getTodayLocalDateKey,
+  normalizeDailyMissions,
+  resolveDailySpotlightPlayerId,
 } from '../catalog/rewards';
 import {
   CustomLevelData,
@@ -110,12 +118,15 @@ const DEFAULT_SAVE: SaveData = {
   totalWallPasses: 0,
   points: 300,
   totalGoalsScored: 0,
+  totalShotsTaken: 0,
   ownedItemIds: [],
   checkInStreak: 0,
   lastCheckInDate: null,
   claimedCheckInDays: [],
   claimedEventIds: [],
   giftBoxCount: 1,
+  dailyMissions: createEmptyDailyMissions(),
+  claimedQuestIds: [],
 };
 
 function previousDateKey(dateKey: string): string {
@@ -140,6 +151,8 @@ export class LocalStorageManager {
           savedShots: [],
           dailyRecords: {},
           leaderboard: getDefaultLeaderboardEntries(),
+          dailyMissions: createEmptyDailyMissions(),
+          claimedQuestIds: [],
         };
       }
       const parsed = JSON.parse(raw) as Partial<SaveData>;
@@ -223,6 +236,10 @@ export class LocalStorageManager {
           typeof parsed.totalGoalsScored === 'number'
             ? Math.max(0, parsed.totalGoalsScored)
             : 0,
+        totalShotsTaken:
+          typeof parsed.totalShotsTaken === 'number'
+            ? Math.max(0, parsed.totalShotsTaken)
+            : 0,
         ownedItemIds: Array.isArray(parsed.ownedItemIds)
           ? parsed.ownedItemIds.filter((x): x is string => typeof x === 'string')
           : [],
@@ -248,6 +265,12 @@ export class LocalStorageManager {
           typeof parsed.giftBoxCount === 'number'
             ? Math.max(0, parsed.giftBoxCount)
             : DEFAULT_SAVE.giftBoxCount,
+        dailyMissions: normalizeDailyMissions(parsed as SaveData),
+        claimedQuestIds: Array.isArray(parsed.claimedQuestIds)
+          ? parsed.claimedQuestIds.filter(
+              (x): x is string => typeof x === 'string'
+            )
+          : [],
       };
     } catch {
       return {
@@ -257,6 +280,8 @@ export class LocalStorageManager {
         savedShots: [],
         dailyRecords: {},
         leaderboard: getDefaultLeaderboardEntries(),
+        dailyMissions: createEmptyDailyMissions(),
+        claimedQuestIds: [],
       };
     }
   }
@@ -290,6 +315,8 @@ export class LocalStorageManager {
       totalLevels,
       Math.max(current.unlockedLevel, levelId + 1)
     );
+    current.dailyMissions = normalizeDailyMissions(current);
+    current.dailyMissions.matchesCleared += 1;
 
     this.save(current);
     return current;
@@ -299,6 +326,9 @@ export class LocalStorageManager {
     const current = this.load();
     current.totalTargetsHit += Math.max(0, targetsHit);
     current.totalWallPasses += Math.max(0, wallPasses);
+    current.dailyMissions = normalizeDailyMissions(current);
+    current.dailyMissions.skillPlays +=
+      Math.max(0, targetsHit) + Math.max(0, wallPasses);
     this.save(current);
     return current;
   }
@@ -353,6 +383,9 @@ export class LocalStorageManager {
       .sort((a, b) => b.score - a.score)
       .slice(0, 30);
 
+    current.dailyMissions = normalizeDailyMissions(current);
+    current.dailyMissions.matchesCleared += 1;
+
     this.save(current);
     return current;
   }
@@ -384,6 +417,9 @@ export class LocalStorageManager {
     current.leaderboard = [entry, ...current.leaderboard]
       .sort((a, b) => b.score - a.score)
       .slice(0, 30);
+
+    current.dailyMissions = normalizeDailyMissions(current);
+    current.dailyMissions.matchesCleared += 1;
 
     this.save(current);
     return current;
@@ -483,10 +519,34 @@ export class LocalStorageManager {
     return current;
   }
 
-  recordGoalEarnedPoints(amount: number): SaveData {
+  recordGoalEarnedPoints(amount: number, countForMission = true): SaveData {
     const current = this.load();
-    current.totalGoalsScored = (current.totalGoalsScored ?? 0) + 1;
+    if (countForMission) {
+      current.totalGoalsScored = (current.totalGoalsScored ?? 0) + 1;
+      current.dailyMissions = normalizeDailyMissions(current);
+      current.dailyMissions.goalsScored += 1;
+    }
     current.points = (current.points ?? 0) + Math.max(0, Math.round(amount));
+    this.save(current);
+    return current;
+  }
+
+  recordShotTaken(usedTechnique = false): SaveData {
+    const current = this.load();
+    current.totalShotsTaken = (current.totalShotsTaken ?? 0) + 1;
+    current.dailyMissions = normalizeDailyMissions(current);
+    current.dailyMissions.shotsTaken += 1;
+    if (usedTechnique) {
+      current.dailyMissions.skillPlays += 1;
+    }
+    this.save(current);
+    return current;
+  }
+
+  recordMatchCleared(): SaveData {
+    const current = this.load();
+    current.dailyMissions = normalizeDailyMissions(current);
+    current.dailyMissions.matchesCleared += 1;
     this.save(current);
     return current;
   }
@@ -583,6 +643,8 @@ export class LocalStorageManager {
     }
 
     current.points -= item.price;
+    current.dailyMissions = normalizeDailyMissions(current);
+    current.dailyMissions.shopActions += 1;
     if (item.kind === 'gift_box') {
       current.giftBoxCount += 1;
       this.save(current);
@@ -662,6 +724,8 @@ export class LocalStorageManager {
       return { save: current, ok: false, summary: 'Bạn chưa có Hộp Quà nào.' };
     }
     current.giftBoxCount -= 1;
+    current.dailyMissions = normalizeDailyMissions(current);
+    current.dailyMissions.shopActions += 1;
 
     const unowned = GIFT_BOX_ITEM_POOL.filter(
       (entry) => !current.ownedItemIds.includes(entry.itemId)
@@ -689,6 +753,149 @@ export class LocalStorageManager {
       save: current,
       ok: true,
       summary: `Mở hộp quà nhận +${pts} Xu thưởng!`,
+    };
+  }
+
+  claimDailyMission(missionId: string): {
+    save: SaveData;
+    ok: boolean;
+    summary: string;
+  } {
+    const current = this.load();
+    current.dailyMissions = normalizeDailyMissions(current);
+    const def = DAILY_MISSIONS.find((m) => m.id === missionId);
+    if (!def) {
+      return { save: current, ok: false, summary: 'Nhiệm vụ không tồn tại.' };
+    }
+    if (current.dailyMissions.claimedMissionIds.includes(missionId)) {
+      return { save: current, ok: false, summary: 'Bạn đã nhận thưởng nhiệm vụ này hôm nay.' };
+    }
+    if (def.getProgress(current.dailyMissions, current) < def.target) {
+      return { save: current, ok: false, summary: 'Chưa hoàn thành mục tiêu nhiệm vụ.' };
+    }
+
+    const parts: string[] = [];
+    if (def.reward.points) {
+      current.points += def.reward.points;
+      parts.push(`+${def.reward.points} Xu`);
+    }
+    if (def.reward.giftBoxes) {
+      current.giftBoxCount += def.reward.giftBoxes;
+      parts.push(`+${def.reward.giftBoxes} Hộp quà`);
+    }
+    current.dailyMissions.claimedMissionIds = [
+      ...current.dailyMissions.claimedMissionIds,
+      missionId,
+    ];
+    this.save(current);
+    return {
+      save: current,
+      ok: true,
+      summary: `Hoàn thành "${def.title}": ${parts.join(' · ')} (+${def.activityPoints} Năng động)`,
+    };
+  }
+
+  claimDailyMilestone(milestoneId: string): {
+    save: SaveData;
+    ok: boolean;
+    summary: string;
+    unlockedCardId?: string;
+  } {
+    const current = this.load();
+    current.dailyMissions = normalizeDailyMissions(current);
+    const ms = DAILY_ACTIVITY_MILESTONES.find((m) => m.id === milestoneId);
+    if (!ms) {
+      return { save: current, ok: false, summary: 'Mốc thưởng không tồn tại.' };
+    }
+    if (current.dailyMissions.claimedMilestoneIds.includes(milestoneId)) {
+      return { save: current, ok: false, summary: 'Đã nhận mốc thưởng này hôm nay.' };
+    }
+    const ptsNow = getDailyActivityPoints(current);
+    if (ptsNow < ms.requiredPoints) {
+      return {
+        save: current,
+        ok: false,
+        summary: `Cần ${ms.requiredPoints} điểm năng động để mở mốc này.`,
+      };
+    }
+
+    const parts: string[] = [];
+    if (ms.points > 0) {
+      current.points += ms.points;
+      parts.push(`+${ms.points} Xu`);
+    }
+    if (ms.giftBoxes > 0) {
+      current.giftBoxCount += ms.giftBoxes;
+      parts.push(`+${ms.giftBoxes} Hộp quà`);
+    }
+
+    let unlockedCardId: string | undefined;
+    if (ms.awardsDailyPlayerCard) {
+      const targetCardId = resolveDailySpotlightPlayerId(current);
+      current.dailyMissions.dailyCardRewardId = targetCardId;
+      const cardName = getDailyRewardCardDisplayName(targetCardId);
+      if (!current.ownedItemIds.includes(targetCardId)) {
+        current.ownedItemIds = [...current.ownedItemIds, targetCardId];
+        unlockedCardId = targetCardId;
+        parts.push(`Mở khóa thẻ ${cardName}`);
+      } else {
+        current.points += 300;
+        parts.push(`+300 Xu (đã có ${cardName})`);
+      }
+    }
+
+    current.dailyMissions.claimedMilestoneIds = [
+      ...current.dailyMissions.claimedMilestoneIds,
+      milestoneId,
+    ];
+    this.save(current);
+    return {
+      save: current,
+      ok: true,
+      summary: `Mở ${ms.title}: ${parts.join(' · ')}!`,
+      unlockedCardId,
+    };
+  }
+
+  claimCareerQuest(questId: string): {
+    save: SaveData;
+    ok: boolean;
+    summary: string;
+    unlockedCardId?: string;
+  } {
+    const current = this.load();
+    const quest = CAREER_QUESTS.find((q) => q.id === questId);
+    if (!quest) {
+      return { save: current, ok: false, summary: 'Nhiệm vụ không tồn tại.' };
+    }
+    if (current.claimedQuestIds.includes(questId)) {
+      return { save: current, ok: false, summary: 'Bạn đã nhận thưởng nhiệm vụ này rồi.' };
+    }
+    if (quest.getProgress(current) < quest.target) {
+      return { save: current, ok: false, summary: 'Chưa đủ tiến độ hoàn thành nhiệm vụ.' };
+    }
+
+    const parts: string[] = [`+${quest.rewardPoints} Xu`];
+    current.points += quest.rewardPoints;
+
+    let unlockedCardId: string | undefined;
+    const cardName = getDailyRewardCardDisplayName(quest.rewardCardId);
+    if (!current.ownedItemIds.includes(quest.rewardCardId)) {
+      current.ownedItemIds = [...current.ownedItemIds, quest.rewardCardId];
+      unlockedCardId = quest.rewardCardId;
+      parts.push(`Nhận thẻ ${cardName}`);
+    } else {
+      current.points += 300;
+      parts.push(`+300 Xu (quy đổi trùng ${cardName})`);
+    }
+
+    current.claimedQuestIds = [...current.claimedQuestIds, questId];
+    this.save(current);
+    return {
+      save: current,
+      ok: true,
+      summary: `Hoàn thành "${quest.title}": ${parts.join(' · ')}!`,
+      unlockedCardId,
     };
   }
 }

@@ -37,6 +37,9 @@ import { LocalStorageManager } from '../managers/LocalStorageManager';
 import {
   BALL_RADIUS,
   BallBody,
+  CARD_HALF_D,
+  CARD_HALF_W,
+  CARD_HEIGHT,
   CameraViewPreset,
   CardCollider,
   CustomLevelData,
@@ -176,11 +179,17 @@ export class GameController {
   private ballTrailMesh!: THREE.InstancedMesh;
   private ballTrailPoints: Array<{ x: number; y: number; z: number; tint: number }> = [];
   private trailSampleAccum = 0;
+  private skillAuraMesh!: THREE.InstancedMesh;
+  private visualSkillHex: number | null = null;
+  private visualSkillSecondaryHex: number | null = null;
+  private visualSkillStyle: string | null = null;
+  private visualSkillPulse = 0;
   private confettiMesh!: THREE.InstancedMesh;
   private confetti: ConfettiPiece[] = [];
 
   private currentLevel!: LevelData;
   private colliders: CardCollider[] = [];
+  private activeKickerCollider: CardCollider | null = null;
   private goalBlockers: GoalBlockerPanel[] = [];
   private ballBody: BallBody = {
     x: 0,
@@ -579,6 +588,21 @@ export class GameController {
     this.ballTrailMesh.count = 0;
     this.scene.add(this.ballTrailMesh);
     this.disposables.push(trailGeo, trailMat);
+
+    // 3D Elemental Skill Aura Particles around flying ball
+    const auraGeo = new THREE.OctahedronGeometry(0.085, 0);
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.skillAuraMesh = new THREE.InstancedMesh(auraGeo, auraMat, 42);
+    this.skillAuraMesh.frustumCulled = false;
+    this.skillAuraMesh.count = 0;
+    this.scene.add(this.skillAuraMesh);
+    this.disposables.push(auraGeo, auraMat);
 
     // Goal Confetti
     const confGeo = new THREE.PlaneGeometry(0.18, 0.11);
@@ -1142,6 +1166,30 @@ export class GameController {
     if (this.ballTrailMesh) {
       this.ballTrailMesh.count = 0;
     }
+    this.visualSkillPulse = 0;
+    if (this.skillAuraMesh) {
+      this.skillAuraMesh.count = 0;
+    }
+  }
+
+  /**
+   * Purely visual 3D elemental aura & trail tint for Tsubasa skill activation mode.
+   * Never alters ball velocity, spin, wind, or collision physics in original modes.
+   */
+  setTsubasaVisualSkillEffect(skillId: string | null) {
+    if (!skillId) {
+      this.visualSkillHex = null;
+      this.visualSkillSecondaryHex = null;
+      this.visualSkillStyle = null;
+      this.visualSkillPulse = 0;
+      if (this.skillAuraMesh) this.skillAuraMesh.count = 0;
+      return;
+    }
+    const spec = getSkillEffectSpec(skillId);
+    this.visualSkillHex = parseInt(spec.primaryColor.replace('#', ''), 16);
+    this.visualSkillSecondaryHex = parseInt(spec.secondaryColor.replace('#', ''), 16);
+    this.visualSkillStyle = spec.auraParticleStyle;
+    this.visualSkillPulse = 1.65;
   }
 
   private pushBallTrailSample(x: number, y: number, z: number, tint: number) {
@@ -1175,12 +1223,13 @@ export class GameController {
     round: number
   ): LevelData {
     // Vary kick spot subtly after round 2 for shootout variety
+    const baseZ = TARGET_GOAL_Z + 10.6;
     const spots = [
-      { x: 0, z: 2.2 },
-      { x: 0, z: 2.2 },
-      { x: -0.95, z: 2.35 },
-      { x: 0.95, z: 2.35 },
-      { x: 0, z: 2.6 },
+      { x: 0, z: Number(baseZ.toFixed(2)) },
+      { x: 0, z: Number(baseZ.toFixed(2)) },
+      { x: -1.1, z: Number((baseZ + 0.25).toFixed(2)) },
+      { x: 1.1, z: Number((baseZ + 0.25).toFixed(2)) },
+      { x: 0, z: Number((baseZ + 0.55).toFixed(2)) },
     ];
     const ballSpot = spots[(round - 1) % spots.length];
     return {
@@ -1253,6 +1302,7 @@ export class GameController {
       initKeeperAngle
     );
     this.onLevelChange?.(lvl);
+    this.cameraController.setPreset(this.activeCamPreset, lvl.ballStart);
     this.audioManager.playWhistle();
     this.rolledWeatherStageKey = 'shootout';
     if (this.weatherMode === 'dynamic') {
@@ -1267,7 +1317,9 @@ export class GameController {
       return;
     }
     const cx = Number(THREE.MathUtils.clamp(x, -1.38, 1.38).toFixed(2));
-    const cz = Number(THREE.MathUtils.clamp(z, -7.95, -5.5).toFixed(2));
+    const cz = Number(
+      THREE.MathUtils.clamp(z, TARGET_GOAL_Z + 0.65, TARGET_GOAL_Z + 3.1).toFixed(2)
+    );
     const ca = Math.round(THREE.MathUtils.clamp(angleDeg, -32, 32));
 
     const gk = this.colliders[0];
@@ -1362,6 +1414,10 @@ export class GameController {
 
     const updated = this.stateManager.getSnapshot().shootout;
     if (!updated || updated.winner) {
+      if (updated?.winner) {
+        const nextSave = this.storageManager.recordMatchCleared();
+        this.onSaveDataChange?.(nextSave);
+      }
       return;
     }
 
@@ -1418,8 +1474,8 @@ export class GameController {
   // =========================================================================
   private buildCupRoundLevel(roundIndex: number, turn: 'p1' | 'cpu'): LevelData {
     const def = CUP_BRACKET_ROUNDS[roundIndex] ?? CUP_BRACKET_ROUNDS[0];
-    const ballX = roundIndex === 0 ? 0 : roundIndex === 1 ? -0.9 : roundIndex === 2 ? 0.95 : 0;
-    const ballZ = 2.3 + roundIndex * 0.15;
+    const ballX = roundIndex === 0 ? 0 : roundIndex === 1 ? -1.05 : roundIndex === 2 ? 1.05 : 0;
+    const ballZ = Number((TARGET_GOAL_Z + 11.4 + roundIndex * 0.35).toFixed(2));
 
     const obstacles: ObstacleCardDef[] = [];
     if (turn === 'p1') {
@@ -1445,8 +1501,8 @@ export class GameController {
       if (roundIndex >= 1) {
         obstacles.push({
           id: 'cup_d1',
-          x: roundIndex === 1 ? -0.75 : -0.95,
-          z: -1.65,
+          x: roundIndex === 1 ? -0.8 : -1.0,
+          z: Number((TARGET_GOAL_Z + 7.2).toFixed(2)),
           angleDeg: 0,
           number: 4,
           name: 'WALL 1',
@@ -1457,8 +1513,8 @@ export class GameController {
       if (roundIndex >= 2) {
         obstacles.push({
           id: 'cup_d2',
-          x: 0.95,
-          z: -1.65,
+          x: 1.0,
+          z: Number((TARGET_GOAL_Z + 7.2).toFixed(2)),
           angleDeg: 0,
           number: 5,
           name: 'WALL 2',
@@ -1469,8 +1525,8 @@ export class GameController {
       if (roundIndex >= 3) {
         obstacles.push({
           id: 'cup_tm',
-          x: 1.9,
-          z: -1.4,
+          x: 2.1,
+          z: Number((TARGET_GOAL_Z + 7.4).toFixed(2)),
           angleDeg: -20,
           number: 14,
           name: 'KAITO',
@@ -1573,6 +1629,7 @@ export class GameController {
     });
 
     this.onLevelChange?.(lvl);
+    this.cameraController.setPreset(this.activeCamPreset, lvl.ballStart);
     this.audioManager.playWhistle();
     this.rolledWeatherStageKey = `cup_${clampedRound}`;
     if (this.weatherMode === 'dynamic') {
@@ -1595,7 +1652,9 @@ export class GameController {
     const snap = this.stateManager.getSnapshot();
     if (snap.mode !== 'cup' || snap.cup?.phase !== 'KEEPER_SETUP') return;
     const cx = Number(THREE.MathUtils.clamp(x, -1.38, 1.38).toFixed(2));
-    const cz = Number(THREE.MathUtils.clamp(z, -7.95, -5.5).toFixed(2));
+    const cz = Number(
+      THREE.MathUtils.clamp(z, TARGET_GOAL_Z + 0.65, TARGET_GOAL_Z + 3.1).toFixed(2)
+    );
     const ca = Math.round(THREE.MathUtils.clamp(angleDeg, -32, 32));
     this.cupKeeperPose = { x: cx, z: cz, angleDeg: ca };
     const gk = this.colliders[0];
@@ -1786,6 +1845,7 @@ export class GameController {
       mode ?? (snap.mode === 'shootout' || snap.mode === 'cup' ? 'challenge' : snap.mode);
     this.currentLevel = level;
     this.colliders = this.levelManager.buildCollidersForLevel(level);
+    this.activeKickerCollider = null;
     this.goalBlockers = this.levelManager.buildGoalBlockersForLevel(level);
 
     this.replayController.stopPlayback();
@@ -1823,6 +1883,9 @@ export class GameController {
       }
     }
     this.onLevelChange?.(level);
+    if (!this.tsubasa3DActive) {
+      this.cameraController.setPreset(this.activeCamPreset, level.ballStart);
+    }
     this.refreshTrajectoryPreview();
   }
 
@@ -1880,11 +1943,12 @@ export class GameController {
     const snapCam = new THREE.PerspectiveCamera(44, width / height, 0.2, 340);
 
     // Frame the ball start, defenders/keepers, and target goal cleanly in 16:10
-    const focusX = THREE.MathUtils.clamp(lvl.ballStart.x * 0.28, -2.2, 2.2);
-    const camZ = Math.max(10.5, lvl.ballStart.z + 8.6);
-    const camX = focusX + (lvl.ballStart.x >= 0 ? -3.0 : 3.0);
-    snapCam.position.set(camX, 11.4, camZ);
-    snapCam.lookAt(focusX * 0.45, 0.35, -7.8);
+    const focusX = THREE.MathUtils.clamp(lvl.ballStart.x * 0.3, -3.5, 3.5);
+    const midZ = (lvl.ballStart.z + TARGET_GOAL_Z) * 0.5;
+    const camZ = THREE.MathUtils.clamp(lvl.ballStart.z + 9.2, -5.0, PITCH_LENGTH / 2 + 8.0);
+    const camX = focusX + (lvl.ballStart.x >= 0 ? -3.2 : 3.2);
+    snapCam.position.set(camX, 12.2, camZ);
+    snapCam.lookAt(focusX * 0.45, 0.35, midZ - 1.2);
     snapCam.updateMatrixWorld(true);
 
     try {
@@ -1901,6 +1965,7 @@ export class GameController {
       this.placementZoneRing.visible = false;
       this.trajectoryDotsMesh.visible = false;
       this.ballTrailMesh.visible = false;
+      this.skillAuraMesh.visible = false;
       this.confettiMesh.visible = false;
 
       // Render straight from the real WebGL scene with fog disabled
@@ -1955,6 +2020,7 @@ export class GameController {
       this.placementZoneRing.visible = prevPlacementVisible;
       this.trajectoryDotsMesh.visible = prevTrajVisible;
       this.ballTrailMesh.visible = prevTrailVisible;
+      this.skillAuraMesh.visible = true;
       this.confettiMesh.visible = prevConfettiVisible;
 
       // Re-render normal view immediately so the background never flashes
@@ -2262,6 +2328,34 @@ export class GameController {
       technique
     );
     this.ballBody = shot.ball;
+    if (snap.mode === 'full_match' && snap.fullMatch && shot.hit) {
+      const fm = snap.fullMatch;
+      const tState = fm.turn === 'p1' ? fm.team1 : fm.team2;
+      const kicker = tState.starters.find((s) => s.id === fm.activeKickerId);
+      this.activeKickerCollider = this.buildActiveKickerCollider(
+        kicker?.id ?? fm.activeKickerId,
+        t.x,
+        t.z,
+        t.angle,
+        kicker?.role === 'gk' ? 'keeper' : 'defender'
+      );
+    } else {
+      this.activeKickerCollider = null;
+    }
+    const isCpuShot =
+      (snap.mode === 'shootout' &&
+        snap.shootout?.opponent === 'cpu' &&
+        snap.shootout.turn === 'p2') ||
+      (snap.mode === 'cup' && snap.cup?.turn === 'cpu') ||
+      (snap.mode === 'full_match' &&
+        snap.fullMatch?.opponent === 'cpu' &&
+        snap.fullMatch.turn === 'p2');
+    if (shot.hit && !isCpuShot) {
+      const updatedSave = this.storageManager.recordShotTaken(
+        technique === 'topspin' || technique === 'knuckle'
+      );
+      this.onSaveDataChange?.(updatedSave);
+    }
     this.clearBallTrail();
     this.playerController.updateContactGuide(0, false);
 
@@ -2388,6 +2482,27 @@ export class GameController {
 
   openGiftBox() {
     const res = this.storageManager.openGiftBox();
+    if (res.ok) this.audioManager.playGoalFanfare();
+    this.onSaveDataChange?.(res.save);
+    return res;
+  }
+
+  claimDailyMission(missionId: string) {
+    const res = this.storageManager.claimDailyMission(missionId);
+    if (res.ok) this.audioManager.playGoalFanfare();
+    this.onSaveDataChange?.(res.save);
+    return res;
+  }
+
+  claimDailyMilestone(milestoneId: string) {
+    const res = this.storageManager.claimDailyMilestone(milestoneId);
+    if (res.ok) this.audioManager.playGoalFanfare();
+    this.onSaveDataChange?.(res.save);
+    return res;
+  }
+
+  claimCareerQuest(questId: string) {
+    const res = this.storageManager.claimCareerQuest(questId);
     if (res.ok) this.audioManager.playGoalFanfare();
     this.onSaveDataChange?.(res.save);
     return res;
@@ -2994,6 +3109,34 @@ export class GameController {
     };
   }
 
+  private buildActiveKickerCollider(
+    id: string,
+    x: number,
+    z: number,
+    angle: number,
+    role: 'keeper' | 'defender' = 'defender'
+  ): CardCollider {
+    return {
+      id,
+      x,
+      z,
+      baseX: x,
+      baseZ: z,
+      angle,
+      halfW: CARD_HALF_W,
+      halfD: CARD_HALF_D,
+      height: CARD_HEIGHT,
+      restitution: 0.8,
+      role,
+      diveX: 0,
+      hitFlash: 0,
+      tiltX: 0,
+      tiltZ: 0,
+      tiltVelX: 0,
+      tiltVelZ: 0,
+    };
+  }
+
   private buildFullMatchObstacleDefs(fm: FullMatchState): ObstacleCardDef[] {
     const defs: ObstacleCardDef[] = [];
     const addTeam = (team: 'p1' | 'p2', starters: FullMatchPlayerSlot[]) => {
@@ -3451,6 +3594,7 @@ export class GameController {
     this.cameraController.setEnabled(true);
     this.audioManager.playWhistle();
 
+    let matchEnded = false;
     this.stateManager.patchFullMatch(
       (fm) => {
         fm.halfSecondsLeft = 0;
@@ -3458,6 +3602,7 @@ export class GameController {
           fm.phase = 'HALFTIME';
           fm.statusText = `Halftime: ${fm.team1.name} ${fm.team1.score} - ${fm.team2.score} ${fm.team2.name}`;
         } else {
+          matchEnded = true;
           fm.phase = 'MATCH_OVER';
           fm.winner =
             fm.team1.score > fm.team2.score
@@ -3475,6 +3620,10 @@ export class GameController {
       },
       { nextState: 'AIMING' }
     );
+    if (matchEnded) {
+      const nextSave = this.storageManager.recordMatchCleared();
+      this.onSaveDataChange?.(nextSave);
+    }
   }
 
   private handleFullMatchShotClockExpired() {
@@ -4095,6 +4244,7 @@ export class GameController {
     this.clearPendingShootoutTimers();
     this.tsubasa3DActive = false;
     this.tsubasa3DFm = null;
+    this.activeKickerCollider = null;
     this.tsubasa3DPendingLaunch = null;
     this.tsubasa3DForceSkillNext = false;
     this.cameraController.setReplayLimits(false);
@@ -4106,7 +4256,10 @@ export class GameController {
       phase: 'ended',
       pendingCinematic: null,
       activeSkillTrailHex: null,
+      activeSkillId: null,
+      activeSkillPlayerId: null,
     };
+    this.setTsubasaVisualSkillEffect(null);
     this.emitTsubasa3D();
     this.loadLevel(this.currentLevel.id >= 900 ? 1 : this.currentLevel.id, 'challenge');
   }
@@ -4363,6 +4516,8 @@ export class GameController {
           actionNote: `${tState.name} · ${chosenSkill.viName}`,
         },
         activeSkillTrailHex: chosenSkill.auraHex,
+        activeSkillId: chosenSkill.id,
+        activeSkillPlayerId: chosenPlayer.id,
       });
       this.pushTsubasa3DLog(team, commentary);
       return;
@@ -4413,6 +4568,20 @@ export class GameController {
       launch.technique
     );
     this.ballBody = shot.ball;
+    if (shot.hit) {
+      const tState = team === 'p1' ? fm.team1 : fm.team2;
+      const kicker =
+        tState.starters.find((s) => s.id === fm.activeKickerId) ?? tState.starters[5];
+      this.activeKickerCollider = this.buildActiveKickerCollider(
+        kicker.id,
+        launch.sx,
+        launch.sz,
+        launch.angleRad,
+        kicker.role === 'gk' ? 'keeper' : 'defender'
+      );
+    } else {
+      this.activeKickerCollider = null;
+    }
 
     // Apply tuned Captain Tsubasa skill curve / speed boost onto the real 3D ball body
     if (launch.skill) {
@@ -4433,6 +4602,10 @@ export class GameController {
     }
 
     this.tsubasa3DLastTouchTeam = team;
+    if (shot.hit && team === 'p1') {
+      const shotSave = this.storageManager.recordShotTaken(Boolean(launch.skill));
+      this.onSaveDataChange?.(shotSave);
+    }
     this.clearBallTrail();
     this.playerController.updateContactGuide(0, false);
     this.playerController.triggerSnapRelease(launch.power);
@@ -4448,7 +4621,14 @@ export class GameController {
       pendingCinematic: null,
       [statsKey]: curStats,
       activeSkillTrailHex: launch.skill?.auraHex ?? null,
+      activeSkillId: launch.skill?.id ?? null,
+      activeSkillPlayerId: launch.player?.id ?? null,
     });
+    if (launch.skill) {
+      this.setTsubasaVisualSkillEffect(launch.skill.id);
+    } else {
+      this.setTsubasaVisualSkillEffect(null);
+    }
     if (!launch.skill || !this.tsubasa3DSnapshot.autoCinematic) {
       this.pushTsubasa3DLog(team, launch.commentary);
     }
@@ -4474,6 +4654,10 @@ export class GameController {
       scoringTeam,
       `VÀO!! ${scorerTeamName} ghi bàn! (${nextHomeScore} - ${nextAwayScore}) · Các cầu thủ về vị trí đội hình, GK đội bị ghi bàn cầm bóng.`
     );
+    if (scoringTeam === 'p1') {
+      const goalSave = this.storageManager.recordGoalEarnedPoints(40, true);
+      this.onSaveDataChange?.(goalSave);
+    }
 
     if (this.tsubasa3DAdvanceTimer !== null) {
       window.clearTimeout(this.tsubasa3DAdvanceTimer);
@@ -4531,7 +4715,10 @@ export class GameController {
         activeKickerRole: 'GK',
         actionKind: 'gk_restart',
         activeSkillTrailHex: null,
+        activeSkillId: null,
+        activeSkillPlayerId: null,
       });
+      this.setTsubasaVisualSkillEffect(null);
       this.pushTsubasa3DLog(
         concedingTeam,
         `Thủ môn ${gk.name} (${concedingTeam === 'p1' ? 'Nankatsu' : 'All-Stars'}) cầm bóng phát động lại sau bàn thua.`
@@ -4655,7 +4842,10 @@ export class GameController {
       activeKickerRole: nextKicker.role === 'gk' ? 'GK' : nextKicker.role === 'def' ? 'DF' : nextKicker.role === 'mid' ? 'MF' : 'FW',
       actionKind,
       activeSkillTrailHex: null,
+      activeSkillId: null,
+      activeSkillPlayerId: null,
     });
+    this.setTsubasaVisualSkillEffect(null);
     this.pushTsubasa3DLog(nextTeam, reasonNote);
     this.scheduleTsubasa3DTurnKick(actionKind, outOfBounds ? 900 : 720);
   }
@@ -4674,8 +4864,13 @@ export class GameController {
       phase: 'ended',
       pendingCinematic: null,
       activeSkillTrailHex: null,
+      activeSkillId: null,
+      activeSkillPlayerId: null,
     });
+    this.setTsubasaVisualSkillEffect(null);
     this.pushTsubasa3DLog('sys', `HẾT TRẬN! ${resultText}`);
+    const matchSave = this.storageManager.recordMatchCleared();
+    this.onSaveDataChange?.(matchSave);
   }
 
   // --- Interactive Map Designer Methods ---
@@ -4698,12 +4893,12 @@ export class GameController {
       : {
           customId: `custom_${Date.now()}`,
           title: 'My Tabletop Puzzle',
-          ballStart: { x: 0, z: 2.2 },
+          ballStart: { x: 0, z: Number((TARGET_GOAL_Z + 11.5).toFixed(2)) },
           obstacles: [
             {
               id: 'gk1',
               x: 0,
-              z: -7.7,
+              z: Number((TARGET_GOAL_Z + 0.95).toFixed(2)),
               angleDeg: 0,
               number: 1,
               name: 'KEEPER',
@@ -4719,7 +4914,7 @@ export class GameController {
 
     this.syncEditorDraftToScene(draft);
     this.stateManager.enterEditorMode();
-    this.cameraController.setPreset('default');
+    this.cameraController.setPreset('default', draft.ballStart);
   }
 
   exitMapEditor() {
@@ -4985,6 +5180,22 @@ export class GameController {
       return;
     }
 
+    const previewKickerCollider =
+      snap.mode === 'full_match' && snap.fullMatch
+        ? (() => {
+            const fm = snap.fullMatch;
+            const tState = fm.turn === 'p1' ? fm.team1 : fm.team2;
+            const kicker = tState.starters.find((s) => s.id === fm.activeKickerId);
+            return this.buildActiveKickerCollider(
+              kicker?.id ?? fm.activeKickerId,
+              source.x,
+              source.z,
+              source.angle,
+              kicker?.role === 'gk' ? 'keeper' : 'defender'
+            );
+          })()
+        : null;
+
     const res = this.trajectoryPredictor.predict(
       source.x,
       source.z,
@@ -5000,7 +5211,9 @@ export class GameController {
       snap.shotTechnique,
       this.currentLevel.goalTargets ?? [],
       this.motionElapsed,
-      this.getActiveKeeperDiveSpeed(snap)
+      this.getActiveKeeperDiveSpeed(snap),
+      snap.mode === 'full_match',
+      previewKickerCollider
     );
 
     if (res.outcome === 'whiff') {
@@ -5196,7 +5409,8 @@ export class GameController {
           [],
           this.shotMotionStart,
           2.8,
-          true
+          true,
+          this.activeKickerCollider
         );
 
         for (let i = 0; i < res.events.length; i++) {
@@ -5206,10 +5420,19 @@ export class GameController {
               ? this.tsubasa3DSlotMeta.get(ev.obstacleId)
               : undefined;
             const hitCard = ev.obstacleId
-              ? this.colliders.find((c) => c.id === ev.obstacleId)
+              ? this.colliders.find((c) => c.id === ev.obstacleId) ??
+                (this.activeKickerCollider?.id === ev.obstacleId
+                  ? this.activeKickerCollider
+                  : undefined)
               : undefined;
             const kind = hitCard?.role === 'keeper' ? 'keeper' : 'defender';
             this.audioManager.playObstacleHit(ev.speed, kind);
+            if (
+              this.activeKickerCollider &&
+              ev.obstacleId === this.activeKickerCollider.id
+            ) {
+              this.playerController.triggerStrikerBounce(ev.speed);
+            }
             if (meta) {
               this.tsubasa3DLastTouchTeam = meta.team;
             }
@@ -5578,17 +5801,28 @@ export class GameController {
         this.currentLevel.goalTargets ?? [],
         this.shotMotionStart,
         this.getActiveKeeperDiveSpeed(snap),
-        snap.mode === 'full_match'
+        snap.mode === 'full_match',
+        snap.mode === 'full_match' ? this.activeKickerCollider : null
       );
 
       for (let i = 0; i < res.events.length; i++) {
         const ev = res.events[i];
         if (ev.type === 'card_hit') {
           const hitCard = ev.obstacleId
-            ? this.colliders.find((c) => c.id === ev.obstacleId)
+            ? this.colliders.find((c) => c.id === ev.obstacleId) ??
+              (this.activeKickerCollider?.id === ev.obstacleId
+                ? this.activeKickerCollider
+                : undefined)
             : undefined;
           const kind = hitCard?.role === 'keeper' ? 'keeper' : 'defender';
           this.audioManager.playObstacleHit(ev.speed, kind);
+          if (
+            snap.mode === 'full_match' &&
+            this.activeKickerCollider &&
+            ev.obstacleId === this.activeKickerCollider.id
+          ) {
+            this.playerController.triggerStrikerBounce(ev.speed);
+          }
         } else if (ev.type === 'rail_hit') {
           this.audioManager.playObstacleHit(ev.speed, 'rail');
         } else if (ev.type === 'blocker_hit') {
@@ -5616,11 +5850,12 @@ export class GameController {
         if (this.trailSampleAccum >= 0.024) {
           this.trailSampleAccum = 0;
           const tint =
-            this.ballBody.y > BALL_RADIUS + 0.16
+            this.visualSkillHex ??
+            (this.ballBody.y > BALL_RADIUS + 0.16
               ? 0x34d399
               : Math.abs(this.ballBody.spinY) > 1.9
               ? 0xfbbf24
-              : 0x38bdf8;
+              : 0x38bdf8);
           this.pushBallTrailSample(
             this.ballBody.x,
             this.ballBody.y,
@@ -5650,6 +5885,14 @@ export class GameController {
             this.shotWallPasses
           );
         }
+        const playerScored =
+          snap.mode === 'full_match'
+            ? goalSide === 'north'
+            : snap.mode === 'shootout'
+            ? !(snap.shootout?.opponent === 'cpu' && snap.shootout?.turn === 'p2')
+            : snap.mode === 'cup'
+            ? snap.cup?.turn !== 'cpu'
+            : true;
         const goalPts =
           (snap.mode === 'cup'
             ? 80
@@ -5660,7 +5903,10 @@ export class GameController {
             : 25) +
           this.shotTargetsHit * 40 +
           this.shotWallPasses * 25;
-        const rewardSave = this.storageManager.recordGoalEarnedPoints(goalPts);
+        const rewardSave = this.storageManager.recordGoalEarnedPoints(
+          goalPts,
+          playerScored
+        );
         this.onSaveDataChange?.(rewardSave);
 
         if (snap.mode === 'full_match') {
@@ -5821,6 +6067,83 @@ export class GameController {
       this.confettiMesh.instanceMatrix.needsUpdate = true;
       if (!anyActive && snap.state !== 'GOAL' && snap.state !== 'LEVEL_COMPLETE') {
         this.confettiMesh.visible = false;
+      }
+    }
+
+    // Update 3D Elemental Skill Aura Particles around the ball when active
+    if (this.skillAuraMesh) {
+      const ballSpeedSq =
+        this.ballBody.vx * this.ballBody.vx +
+        this.ballBody.vy * this.ballBody.vy +
+        this.ballBody.vz * this.ballBody.vz;
+      const shouldShowAura =
+        this.visualSkillHex !== null &&
+        (this.visualSkillPulse > 0.05 ||
+          ((snap.state === 'SIMULATING' ||
+            (this.tsubasa3DActive && this.tsubasa3DSnapshot.phase === 'simulating')) &&
+            ballSpeedSq > 0.4));
+
+      if (shouldShowAura && this.visualSkillHex !== null) {
+        if (this.visualSkillPulse > 0) {
+          this.visualSkillPulse = Math.max(0, this.visualSkillPulse - dt);
+        }
+        const style = this.visualSkillStyle ?? 'spark';
+        const pCount = 42;
+        for (let i = 0; i < pCount; i++) {
+          const frac = i / pCount;
+          const swirlAngle = frac * Math.PI * 2 + elapsed * (style === 'vortex' ? 11 : 7.5);
+          const radius =
+            style === 'spark'
+              ? 0.28 + ((i * 17) % 10) * 0.045 + Math.sin(elapsed * 24 + i) * 0.08
+              : 0.24 + (i % 6) * 0.07 + Math.sin(elapsed * 8 + i) * 0.05;
+          const lift =
+            style === 'ember'
+              ? ((elapsed * 1.8 + frac * 1.4) % 0.9)
+              : style === 'snowflake'
+              ? 0.35 - ((elapsed * 0.9 + frac) % 0.5)
+              : Math.sin(elapsed * 9 + i) * 0.28;
+          const trailLag = (i % 7) * 0.045;
+
+          const px =
+            this.ballBody.x -
+            this.ballBody.vx * trailLag +
+            Math.cos(swirlAngle) * radius;
+          const py =
+            MAT_TOP_Y +
+            Math.max(0.08, this.ballBody.y + lift + Math.sin(swirlAngle * 1.5) * 0.14);
+          const pz =
+            this.ballBody.z -
+            this.ballBody.vz * trailLag +
+            Math.sin(swirlAngle) * radius;
+
+          const sc =
+            style === 'slash' || style === 'spark'
+              ? 0.55 + (i % 3) * 0.38
+              : 0.45 + Math.sin(elapsed * 14 + i) * 0.28;
+
+          _dummy.position.set(px, py, pz);
+          _dummy.rotation.set(elapsed * 5 + i, swirlAngle, elapsed * 3);
+          _dummy.scale.set(
+            sc * (style === 'slash' ? 1.8 : 1),
+            sc * (style === 'ember' ? 1.5 : 1),
+            sc
+          );
+          _dummy.updateMatrix();
+          this.skillAuraMesh.setMatrixAt(i, _dummy.matrix);
+          _colorTmp.setHex(
+            i % 3 === 0 && this.visualSkillSecondaryHex !== null
+              ? this.visualSkillSecondaryHex
+              : this.visualSkillHex
+          );
+          this.skillAuraMesh.setColorAt(i, _colorTmp);
+        }
+        this.skillAuraMesh.count = pCount;
+        this.skillAuraMesh.instanceMatrix.needsUpdate = true;
+        if (this.skillAuraMesh.instanceColor) {
+          this.skillAuraMesh.instanceColor.needsUpdate = true;
+        }
+      } else {
+        this.skillAuraMesh.count = 0;
       }
     }
 

@@ -483,6 +483,18 @@ export interface LevelProgress {
   stars: number; // 1..3
 }
 
+export interface DailyMissionCounters {
+  dateKey: string;
+  shotsTaken: number;
+  goalsScored: number;
+  skillPlays: number;
+  matchesCleared: number;
+  shopActions: number;
+  claimedMissionIds: string[];
+  claimedMilestoneIds: string[];
+  dailyCardRewardId?: string;
+}
+
 export type SaveData = {
   unlockedLevel: number;
   levels: Record<number, LevelProgress>;
@@ -506,12 +518,15 @@ export type SaveData = {
   totalWallPasses: number;
   points: number;
   totalGoalsScored: number;
+  totalShotsTaken: number;
   ownedItemIds: string[];
   checkInStreak: number;
   lastCheckInDate: string | null;
   claimedCheckInDays: number[];
   claimedEventIds: string[];
   giftBoxCount: number;
+  dailyMissions: DailyMissionCounters;
+  claimedQuestIds: string[];
 };
 
 // Pitch and tabletop physical dimensions (1 unit ~ 10 cm, expanded +50% twice)

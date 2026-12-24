@@ -117,10 +117,25 @@ export class CameraController {
     const cfg = PRESETS[preset];
     this.targetPos.copy(cfg.pos);
     this.targetLook.copy(cfg.target);
-    if (focusTarget && preset === 'low') {
-      this.targetPos.x = focusTarget.x * 0.5;
-      this.targetPos.z = Math.min(PITCH_LENGTH / 2 + 9.0, focusTarget.z + 14.5);
-      this.targetLook.set(focusTarget.x * 0.3, 0.35, -9.0);
+    if (focusTarget) {
+      const halfL = PITCH_LENGTH / 2;
+      const midZ = (focusTarget.z + TARGET_GOAL_Z) * 0.5;
+      if (preset === 'default' && focusTarget.z < -1.5) {
+        const camZ = THREE.MathUtils.clamp(focusTarget.z + 18.5, 2.5, halfL + 10.5);
+        this.targetPos.set(
+          THREE.MathUtils.clamp(focusTarget.x * 0.35 + (focusTarget.x >= 0 ? -3.0 : 3.0), -8.5, 8.5),
+          17.8,
+          camZ
+        );
+        this.targetLook.set(focusTarget.x * 0.25, 0.2, midZ - 0.8);
+      } else if (preset === 'low') {
+        this.targetPos.x = THREE.MathUtils.clamp(focusTarget.x * 0.55, -8.5, 8.5);
+        this.targetPos.z = THREE.MathUtils.clamp(focusTarget.z + 13.5, -2.0, halfL + 9.0);
+        this.targetLook.set(focusTarget.x * 0.3, 0.35, TARGET_GOAL_Z + 1.8);
+      } else if (preset === 'side' && focusTarget.z < -1.5) {
+        this.targetPos.z = midZ + 4.0;
+        this.targetLook.set(0, 0.2, midZ - 0.6);
+      }
     }
     this.transitioning = true;
   }
@@ -185,11 +200,15 @@ export class CameraController {
       );
     } else {
       // 'broadcast': elevated stadium stand TV angle panning toward play
-      _desiredPos.set(-PITCH_WIDTH / 2 - 4.8, 16.2, PITCH_LENGTH * 0.44);
+      _desiredPos.set(
+        -PITCH_WIDTH / 2 - 4.2,
+        15.2,
+        THREE.MathUtils.clamp(ball.z + 16.5, -2.0, PITCH_LENGTH * 0.46)
+      );
       _desiredTarget.set(
         ball.x * 0.45,
         Math.max(0.25, ball.y * 0.55),
-        ball.z * 0.55 - 2.2
+        THREE.MathUtils.clamp(ball.z * 0.65 - 3.0, TARGET_GOAL_Z + 1.5, PITCH_LENGTH * 0.35)
       );
     }
 

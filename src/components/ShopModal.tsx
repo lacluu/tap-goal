@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import {
   Check,
+  ClipboardList,
   Coins,
   Filter,
   Gift,
   RotateCcw,
   Search,
   ShoppingBag,
-  X,
+  Sparkles,
 } from 'lucide-react';
 import {
   FO4_CLUBS,
@@ -21,24 +22,37 @@ import {
   getFo4PlayerById,
   getFo4Season,
 } from '../catalog/fo4Catalog';
-import { SHOP_ITEMS, ShopItemDef } from '../catalog/rewards';
+import {
+  SHOP_ITEMS,
+  ShopItemDef,
+  countClaimableQuestsAndMissions,
+  getDailyActivityPoints,
+} from '../catalog/rewards';
 import { SaveData } from '../types/game';
+import { BroadcastModal, BroadcastTabBar, BroadcastTabOption } from './BroadcastPrimitives';
 import { Fo4PaperCard } from './Fo4PaperCard';
+import { QuestsPanel } from './QuestsPanel';
 
 interface ShopModalProps {
   saveData: SaveData;
   onBuyItem: (shopItemId: string) => { ok: boolean; message: string };
   onOpenGiftBox: () => { ok: boolean; summary: string };
   onEquipItem: (kind: 'player' | 'ball' | 'pitch', itemId: string) => void;
+  onClaimDailyMission: (missionId: string) => { ok: boolean; summary: string };
+  onClaimDailyMilestone: (milestoneId: string) => { ok: boolean; summary: string };
+  onClaimCareerQuest: (questId: string) => { ok: boolean; summary: string };
   onClose: () => void;
 }
 
-const FILTER_TABS: Array<{ id: 'all' | ShopItemDef['kind']; label: string }> = [
-  { id: 'all', label: 'Tất cả' },
+type ShopFilterTab = 'all' | ShopItemDef['kind'] | 'quests';
+
+const FILTER_TAB_LABELS: Array<{ id: ShopFilterTab; label: string }> = [
+  { id: 'all', label: 'Nổi bật' },
   { id: 'player', label: 'Cầu thủ (FO4)' },
   { id: 'ball', label: 'Bóng' },
   { id: 'pitch', label: 'Mặt sân' },
   { id: 'gift_box', label: 'Hộp quà' },
+  { id: 'quests', label: 'Nhiệm vụ & Thẻ' },
 ];
 
 export const ShopModal: React.FC<ShopModalProps> = ({
@@ -46,15 +60,31 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onBuyItem,
   onOpenGiftBox,
   onEquipItem,
+  onClaimDailyMission,
+  onClaimDailyMilestone,
+  onClaimCareerQuest,
   onClose,
 }) => {
-  const [filter, setFilter] = useState<'all' | ShopItemDef['kind']>('all');
+  const [filter, setFilter] = useState<ShopFilterTab>('all');
   const [era, setEra] = useState<Fo4EraId>('all');
   const [seasonCode, setSeasonCode] = useState<'all' | Fo4SeasonCode>('all');
   const [leagueId, setLeagueId] = useState<string>('all');
   const [clubId, setClubId] = useState<string>('all');
   const [search, setSearch] = useState<string>('');
   const [notice, setNotice] = useState<{ text: string; ok: boolean } | null>(null);
+
+  const claimableQuestCount = countClaimableQuestsAndMissions(saveData);
+  const dailyActivityPts = getDailyActivityPoints(saveData);
+
+  const tabs = useMemo<BroadcastTabOption<ShopFilterTab>[]>(
+    () =>
+      FILTER_TAB_LABELS.map((t) => ({
+        id: t.id,
+        label: t.label,
+        badgeCount: t.id === 'quests' ? claimableQuestCount : undefined,
+      })),
+    [claimableQuestCount]
+  );
 
   const availableSeasons = useMemo(
     () => (era === 'all' ? FO4_SEASONS : FO4_SEASONS.filter((s) => s.era === era)),
@@ -187,66 +217,45 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-3 sm:p-5 backdrop-blur-xs">
-      <div className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#12161F] shadow-2xl">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-5 py-3.5 sm:px-6">
-          <div className="flex items-center gap-3">
-            <ShoppingBag className="h-5 w-5 text-amber-400" />
-            <div>
-              <h2 className="font-display text-2xl font-extrabold tracking-wide text-white leading-tight">
-                Cửa Hàng Trang Bị · FO4 Paper Editions
-              </h2>
-              <p className="text-xs text-slate-400">
-                Thẻ cầu thủ giấy gấp đúng màu từng mùa giải FIFA Online 4 (2008–2025) &amp; ICON
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5 rounded-lg border border-amber-400/30 bg-[#0B0E14] px-3 py-1.5 text-sm font-bold text-amber-300 font-mono tabular-nums">
-              <Coins className="h-4 w-4 text-amber-400" />
-              <span>{saveData.points.toLocaleString('vi-VN')} Xu</span>
-            </div>
+    <BroadcastModal
+      title="Cửa Hàng Trang Bị · FO4 Paper Editions"
+      subtitle="Thẻ cầu thủ giấy gấp ánh kim từng mùa FIFA Online 4 (2008–2025) & ICON"
+      icon={<ShoppingBag className="h-5 w-5 text-amber-400" />}
+      accentHex="#F59E0B"
+      maxWidthClass="max-w-6xl"
+      closeLabel="Đóng cửa hàng"
+      onClose={onClose}
+      headerRight={
+        <div className="flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-[#080C14] px-3 py-1.5 text-sm font-bold text-amber-300 font-mono tabular-nums shadow-inner">
+          <Coins className="h-4 w-4 text-amber-400" />
+          <span>{saveData.points.toLocaleString('vi-VN')} Xu</span>
+        </div>
+      }
+    >
+      {/* Unified Broadcast Tab Rail */}
+      <BroadcastTabBar
+        tabs={tabs}
+        activeTab={filter}
+        onChange={setFilter}
+        rightSlot={
+          filter === 'all' ? (
             <button
               type="button"
-              onClick={onClose}
-              aria-label="Đóng cửa hàng"
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+              onClick={() => setFilter('player')}
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-amber-400/30 bg-amber-500/12 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/22 cursor-pointer transition-colors"
             >
-              <X className="h-5 w-5" />
+              <span>Xem toàn bộ FO4 2008–2025</span>
             </button>
-          </div>
-        </div>
+          ) : null
+        }
+      />
 
-        {/* Gift Box Banner */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#171C28] px-5 py-2.5 sm:px-6">
-          <div className="flex items-center gap-3">
-            <Gift className="h-4 w-4 text-orange-400 shrink-0" />
-            <div className="text-xs">
-              <span className="font-semibold text-white">Hộp Quà Bí Ẩn: </span>
-              <span className="font-mono font-bold text-amber-300 tabular-nums">
-                {saveData.giftBoxCount} hộp
-              </span>
-              <span className="ml-2 hidden text-slate-400 sm:inline">
-                Mở để nhận Xu thưởng hoặc ngẫu nhiên Cầu thủ / Bóng / Mặt sân chưa sở hữu.
-              </span>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={saveData.giftBoxCount <= 0}
-            onClick={handleOpenBox}
-            className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer whitespace-nowrap"
-          >
-            Mở ngay ({saveData.giftBoxCount})
-          </button>
-        </div>
-
-        {/* Notice */}
+      {/* Scrollable Workspace */}
+      <div className="min-h-0 flex-1 overflow-y-auto broadcast-scroll p-4 sm:p-6 space-y-4">
+        {/* Notice Banner */}
         {notice && (
           <div
-            className={`mx-5 mt-3 rounded-lg border px-3.5 py-2 text-xs font-medium sm:mx-6 ${
+            className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${
               notice.ok
                 ? 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200'
                 : 'border-rose-400/35 bg-rose-500/12 text-rose-200'
@@ -256,43 +265,80 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           </div>
         )}
 
-        {/* Primary Category Filter Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-3.5 sm:px-6">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {FILTER_TABS.map((t) => (
+        {/* Mystery Gift Box & Daily Quest Action Strip */}
+        {filter !== 'quests' && (
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="broadcast-card flex flex-wrap items-center justify-between gap-3 rounded-xl border-amber-400/25 p-3.5">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-gradient-to-br from-amber-500/25 to-orange-600/15 text-amber-300 shadow-[0_0_20px_rgba(245,158,11,0.18)]">
+                  <Gift className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-bold text-white">Hộp Quà Bí Ẩn</span>
+                    <span className="font-mono font-extrabold text-amber-300 tabular-nums">
+                      ×{saveData.giftBoxCount}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-slate-400">
+                    Mở nhận Xu thưởng hoặc ngẫu nhiên Thẻ / Bóng / Sân hiếm
+                  </p>
+                </div>
+              </div>
               <button
-                key={t.id}
                 type="button"
-                onClick={() => setFilter(t.id)}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  filter === t.id
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-[#0B0E14] text-slate-300 hover:text-white'
+                disabled={saveData.giftBoxCount <= 0}
+                onClick={handleOpenBox}
+                className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-slate-950 transition-colors hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Mở ngay ({saveData.giftBoxCount})</span>
+              </button>
+            </div>
+
+            <div className="broadcast-card flex flex-wrap items-center justify-between gap-3 rounded-xl border-sky-400/20 p-3.5">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-sky-400/35 bg-sky-500/15 text-sky-300">
+                  <ClipboardList className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 text-xs">
+                    <span className="font-bold text-white">Nhiệm vụ kiếm Xu &amp; Thẻ</span>
+                    <span className="font-mono font-bold text-sky-300 tabular-nums">
+                      {dailyActivityPts}/100 Năng động
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-slate-400">
+                    {claimableQuestCount > 0
+                      ? `${claimableQuestCount} phần thưởng đang chờ nhận`
+                      : 'Hoàn thành nhiệm vụ để nhận thẻ cầu thủ FO4 miễn phí'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFilter('quests')}
+                className={`min-h-[40px] rounded-xl px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                  claimableQuestCount > 0
+                    ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                    : 'border border-sky-400/35 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
                 }`}
               >
-                {t.label}
+                {claimableQuestCount > 0
+                  ? `Nhận thưởng (${claimableQuestCount})`
+                  : 'Mở nhiệm vụ'}
               </button>
-            ))}
+            </div>
           </div>
-
-          {filter === 'all' && (
-            <button
-              type="button"
-              onClick={() => setFilter('player')}
-              className="text-xs font-semibold text-amber-300 hover:text-amber-200 cursor-pointer"
-            >
-              Xem toàn bộ danh sách FO4 2008–2025 →
-            </button>
-          )}
-        </div>
+        )}
 
         {/* FO4 Era / Season / League / Club Filter Panel */}
         {filter === 'player' && (
-          <div className="mx-5 mt-3 rounded-xl border border-white/10 bg-[#0B0E14]/90 p-3 sm:mx-6">
-            {/* Era Pills */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/8">
+          <div className="broadcast-card rounded-xl p-3.5 sm:p-4">
+            {/* Era Switcher & Stats */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 pb-3">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-400">
+                <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-bold text-slate-400">
                   <Filter className="h-3.5 w-3.5 text-amber-400" />
                   Giai đoạn:
                 </span>
@@ -301,10 +347,10 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => handleEraChange(item.id)}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                    className={`min-h-[34px] rounded-lg px-3 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
                       era === item.id
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'bg-[#171C28] text-slate-300 hover:text-white'
+                        ? 'bg-amber-500 text-slate-950 shadow-sm'
+                        : 'border border-white/8 bg-[#0C121D] text-slate-300 hover:border-white/20 hover:text-white'
                     }`}
                   >
                     {item.label}
@@ -314,13 +360,13 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 
               <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono tabular-nums">
                 <span>
-                  {filterStats.count} cầu thủ · {filterStats.clubs} CLB · {filterStats.leagues} giải
+                  {filterStats.count} thẻ · {filterStats.clubs} CLB · {filterStats.leagues} giải
                 </span>
                 {hasFo4Filter && (
                   <button
                     type="button"
                     onClick={resetFo4Filters}
-                    className="inline-flex items-center gap-1 rounded bg-white/8 px-2 py-0.5 text-[11px] font-sans font-semibold text-slate-200 hover:bg-white/15 cursor-pointer"
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-sans font-semibold text-slate-200 hover:bg-white/15 cursor-pointer"
                   >
                     <RotateCcw className="h-3 w-3" />
                     Xóa lọc
@@ -330,15 +376,15 @@ export const ShopModal: React.FC<ShopModalProps> = ({
             </div>
 
             {/* Season, League, Club & Search Controls */}
-            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                  Mùa giải (Session)
+                <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                  Mùa giải (Season)
                 </span>
                 <select
                   value={seasonCode}
                   onChange={(e) => setSeasonCode(e.target.value as 'all' | Fo4SeasonCode)}
-                  className="rounded-lg border border-white/12 bg-[#141923] px-2.5 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  className="min-h-[38px] rounded-lg border border-white/12 bg-[#0C121D] px-3 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
                 >
                   <option value="all">Tất cả mùa ({availableSeasons.length})</option>
                   {availableSeasons.map((s) => (
@@ -350,13 +396,13 @@ export const ShopModal: React.FC<ShopModalProps> = ({
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
                   Giải đấu
                 </span>
                 <select
                   value={leagueId}
                   onChange={(e) => handleLeagueChange(e.target.value)}
-                  className="rounded-lg border border-white/12 bg-[#141923] px-2.5 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  className="min-h-[38px] rounded-lg border border-white/12 bg-[#0C121D] px-3 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
                 >
                   <option value="all">Tất cả giải ({FO4_LEAGUES.length})</option>
                   {FO4_LEAGUES.map((l) => (
@@ -368,13 +414,13 @@ export const ShopModal: React.FC<ShopModalProps> = ({
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
                   Câu lạc bộ
                 </span>
                 <select
                   value={clubId}
                   onChange={(e) => setClubId(e.target.value)}
-                  className="rounded-lg border border-white/12 bg-[#141923] px-2.5 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  className="min-h-[38px] rounded-lg border border-white/12 bg-[#0C121D] px-3 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
                 >
                   <option value="all">Tất cả CLB ({availableClubs.length})</option>
                   {availableClubs.map((c) => (
@@ -386,17 +432,17 @@ export const ShopModal: React.FC<ShopModalProps> = ({
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                  Tìm kiếm
+                <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                  Tìm kiếm nhanh
                 </span>
                 <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="Messi, 14W, Real, ST..."
-                    className="w-full rounded-lg border border-white/12 bg-[#141923] py-1.5 pl-8 pr-2.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-white/12 bg-[#0C121D] py-1.5 pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                   />
                 </div>
               </label>
@@ -405,7 +451,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
             {/* Active Season Description Banner */}
             {activeSeasonDef && (
               <div
-                className="mt-2.5 flex flex-wrap items-center gap-2.5 rounded-lg border px-3 py-1.5 text-xs"
+                className="mt-3 flex flex-wrap items-center gap-2.5 rounded-xl border px-3.5 py-2 text-xs"
                 style={{
                   borderColor: `${activeSeasonDef.borderHex}66`,
                   background: `linear-gradient(90deg, ${activeSeasonDef.cardBg}AA, ${activeSeasonDef.cardBgEnd}CC)`,
@@ -430,113 +476,208 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           </div>
         )}
 
-        {/* Item Grid */}
-        <div
-          className={`grid flex-1 gap-3.5 overflow-y-auto p-5 sm:p-6 ${
-            filter === 'player'
-              ? 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4'
-              : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-          }`}
-        >
-          {visibleItems.length === 0 ? (
-            <div className="col-span-full flex flex-col items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#0B0E14] py-14 text-center">
-              <p className="text-sm font-semibold text-slate-200">
-                Không tìm thấy cầu thủ phù hợp bộ lọc hiện tại
-              </p>
-              <button
-                type="button"
-                onClick={resetFo4Filters}
-                className="mt-3 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-blue-500 cursor-pointer"
-              >
-                Hiển thị tất cả cầu thủ
-              </button>
-            </div>
-          ) : (
-            visibleItems.map((item) => {
-              const owned = isOwned(item);
-              const equipped = isEquipped(item);
-              const canAfford = saveData.points >= item.price;
+        {/* Quests Tab OR Item Grid */}
+        {filter === 'quests' ? (
+          <QuestsPanel
+            saveData={saveData}
+            onClaimMission={onClaimDailyMission}
+            onClaimMilestone={onClaimDailyMilestone}
+            onClaimQuest={onClaimCareerQuest}
+            onEquipPlayer={(playerId) => {
+              onEquipItem('player', playerId);
+              setNotice({ text: 'Đã trang bị thẻ cầu thủ ra sân!', ok: true });
+            }}
+            onActionNotice={setNotice}
+          />
+        ) : (
+          <div
+            className={`grid gap-4 ${
+              filter === 'player'
+                ? 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4'
+                : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+            }`}
+          >
+            {visibleItems.length === 0 ? (
+              <div className="broadcast-card col-span-full flex flex-col items-center justify-center rounded-2xl border-dashed border-white/15 py-14 text-center">
+                <p className="text-sm font-semibold text-slate-200">
+                  Không tìm thấy cầu thủ phù hợp bộ lọc hiện tại
+                </p>
+                <button
+                  type="button"
+                  onClick={resetFo4Filters}
+                  className="mt-3 min-h-[40px] rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white hover:bg-sky-500 cursor-pointer"
+                >
+                  Hiển thị tất cả cầu thủ
+                </button>
+              </div>
+            ) : (
+              visibleItems.map((item) => {
+                const owned = isOwned(item);
+                const equipped = isEquipped(item);
+                const canAfford = saveData.points >= item.price;
 
-              if (item.kind === 'player') {
-                const fo4 = getFo4PlayerById(item.fo4PlayerId);
-                const season = fo4 ? getFo4Season(fo4.seasonCode) : undefined;
-                const club = fo4 ? getFo4Club(fo4.clubId) : undefined;
-                const league = fo4 ? getFo4League(fo4.leagueId) : undefined;
-                const [rawName, rawNum] = item.name.split('#');
-                const fallbackNum = Number(rawNum) || 10;
+                if (item.kind === 'player') {
+                  const fo4 = getFo4PlayerById(item.fo4PlayerId);
+                  const season = fo4 ? getFo4Season(fo4.seasonCode) : undefined;
+                  const club = fo4 ? getFo4Club(fo4.clubId) : undefined;
+                  const league = fo4 ? getFo4League(fo4.leagueId) : undefined;
+                  const [rawName, rawNum] = item.name.split('#');
+                  const fallbackNum = Number(rawNum) || 10;
 
-                return (
-                  <div
-                    key={item.id}
-                    className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#0B0E14] p-3.5 transition-colors hover:border-white/25"
-                    style={
-                      season
-                        ? {
-                            borderColor: equipped
-                              ? '#34D399'
-                              : `${season.borderHex}45`,
-                          }
-                        : undefined
-                    }
-                  >
-                    <div>
-                      <div className="flex items-center justify-center rounded-lg bg-gradient-to-b from-white/[0.04] to-black/30 py-3">
-                        <Fo4PaperCard
-                          player={fo4}
-                          season={season}
-                          club={club}
-                          league={league}
-                          fallbackName={rawName?.trim() || item.name}
-                          fallbackNumber={fallbackNum}
-                          fallbackBadge={item.tag || 'SP'}
-                          fallbackPrimary={item.swatchPrimary}
-                          fallbackSecondary={item.swatchSecondary}
-                          fallbackAccent={item.swatchSecondary}
-                        />
-                      </div>
-
-                      <div className="mt-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <h3 className="truncate font-display text-lg font-extrabold text-white leading-tight">
-                            {fo4 ? fo4.name : item.name}
-                          </h3>
-                          <span className="shrink-0 font-mono text-xs font-bold text-amber-300 tabular-nums">
-                            {item.price.toLocaleString('vi-VN')} Xu
-                          </span>
+                  return (
+                    <div
+                      key={item.id}
+                      className="broadcast-card group flex flex-col justify-between rounded-2xl p-3.5 transition-all hover:border-white/25"
+                      style={
+                        season
+                          ? {
+                              borderColor: equipped
+                                ? 'rgba(52, 211, 153, 0.7)'
+                                : `${season.borderHex}4A`,
+                              boxShadow: equipped
+                                ? '0 0 24px rgba(16, 185, 129, 0.16)'
+                                : `0 10px 26px rgba(0, 0, 0, 0.35), inset 0 1px 0 ${season.borderHex}22`,
+                            }
+                          : undefined
+                      }
+                    >
+                      <div>
+                        <div className="relative flex items-center justify-center overflow-hidden rounded-xl border border-white/6 bg-gradient-to-b from-white/[0.04] to-black/35 py-3.5">
+                          <Fo4PaperCard
+                            player={fo4}
+                            season={season}
+                            club={club}
+                            league={league}
+                            fallbackName={rawName?.trim() || item.name}
+                            fallbackNumber={fallbackNum}
+                            fallbackBadge={item.tag || 'SP'}
+                            fallbackPrimary={item.swatchPrimary}
+                            fallbackSecondary={item.swatchSecondary}
+                            fallbackAccent={item.swatchSecondary}
+                          />
                         </div>
 
-                        {fo4 && club && league && season ? (
-                          <div className="mt-1 space-y-0.5 text-[11px] text-slate-400">
-                            <p className="truncate text-slate-200 font-medium">
-                              {club.name} · {league.name}
-                            </p>
-                            <p className="truncate">
-                              {season.label} · {fo4.note}
-                            </p>
+                        <div className="mt-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="truncate font-display text-lg font-extrabold text-white leading-tight">
+                              {fo4 ? fo4.name : item.name}
+                            </h3>
+                            <span className="shrink-0 font-mono text-xs font-bold text-amber-300 tabular-nums">
+                              {item.price.toLocaleString('vi-VN')} Xu
+                            </span>
                           </div>
+
+                          {fo4 && club && league && season ? (
+                            <div className="mt-1 space-y-0.5 text-[11px] text-slate-400">
+                              <p className="truncate font-semibold text-slate-200">
+                                {club.name} · {league.name}
+                              </p>
+                              <p className="truncate">
+                                {season.label} · {fo4.note}
+                              </p>
+                            </div>
+                          ) : (
+                            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                              {item.subtitle}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-3.5">
+                        {owned ? (
+                          equipped ? (
+                            <div className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/14 py-2 text-xs font-bold text-emerald-300">
+                              <Check className="h-3.5 w-3.5" />
+                              <span>Đang trang bị trên sân</span>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                item.targetItemId &&
+                                onEquipItem('player', item.targetItemId)
+                              }
+                              className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#192234] py-2 text-xs font-bold text-white transition-colors hover:bg-slate-700 cursor-pointer"
+                            >
+                              Trang bị ngay
+                            </button>
+                          )
                         ) : (
-                          <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                            {item.subtitle}
-                          </p>
+                          <button
+                            type="button"
+                            disabled={!canAfford}
+                            onClick={() => handleBuy(item.id)}
+                            className="min-h-[40px] w-full rounded-xl bg-sky-600 py-2 text-xs font-extrabold text-white transition-colors hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            {canAfford
+                              ? `Mua thẻ giấy · ${item.price.toLocaleString('vi-VN')} Xu`
+                              : `Thiếu ${(item.price - saveData.points).toLocaleString('vi-VN')} Xu`}
+                          </button>
                         )}
                       </div>
                     </div>
+                  );
+                }
 
-                    <div className="mt-3.5">
+                // Ball, Pitch & Gift Box cards
+                return (
+                  <div
+                    key={item.id}
+                    className={`broadcast-card flex flex-col justify-between rounded-2xl p-4 transition-all hover:border-white/25 ${
+                      equipped ? 'border-emerald-400/60' : ''
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start gap-3.5">
+                        <div
+                          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-white/20 shadow-lg"
+                          style={{
+                            background: `linear-gradient(145deg, ${item.swatchPrimary}, ${item.swatchSecondary})`,
+                          }}
+                        >
+                          {item.kind === 'gift_box' ? (
+                            <Gift className="h-7 w-7 text-white" />
+                          ) : item.kind === 'ball' ? (
+                            <span className="h-7 w-7 rounded-full border-2 border-white/85 bg-white/25 shadow-inner" />
+                          ) : (
+                            <span className="h-7 w-9 rounded border-2 border-white/80 bg-black/15" />
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                            {item.tag ?? item.kind}
+                          </p>
+                          <h3 className="truncate font-display text-xl font-extrabold text-white leading-tight">
+                            {item.name}
+                          </h3>
+                          <p className="mt-1 text-xs font-mono font-bold text-amber-300 tabular-nums">
+                            {item.price.toLocaleString('vi-VN')} Xu
+                          </p>
+                        </div>
+                      </div>
+                      <p className="mt-3 text-xs leading-relaxed text-slate-300">
+                        {item.subtitle}
+                      </p>
+                    </div>
+
+                    <div className="mt-4">
                       {owned ? (
                         equipped ? (
-                          <div className="flex items-center justify-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/12 py-2 text-xs font-semibold text-emerald-300">
+                          <div className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/14 py-2 text-xs font-bold text-emerald-300">
                             <Check className="h-3.5 w-3.5" />
-                            <span>Đang trang bị trên sân</span>
+                            <span>Đang trang bị</span>
                           </div>
                         ) : (
                           <button
                             type="button"
                             onClick={() =>
                               item.targetItemId &&
-                              onEquipItem('player', item.targetItemId)
+                              item.kind !== 'gift_box' &&
+                              onEquipItem(item.kind, item.targetItemId)
                             }
-                            className="w-full rounded-lg border border-white/15 bg-[#171C28] py-2 text-xs font-semibold text-white hover:bg-slate-700 cursor-pointer"
+                            className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#192234] py-2 text-xs font-bold text-white transition-colors hover:bg-slate-700 cursor-pointer"
                           >
                             Trang bị ngay
                           </button>
@@ -546,97 +687,21 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           type="button"
                           disabled={!canAfford}
                           onClick={() => handleBuy(item.id)}
-                          className="w-full rounded-lg bg-blue-600 py-2 text-xs font-bold text-white hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer"
+                          className="min-h-[40px] w-full rounded-xl bg-sky-600 py-2 text-xs font-extrabold text-white transition-colors hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer"
                         >
                           {canAfford
-                            ? `Mua thẻ giấy · ${item.price.toLocaleString('vi-VN')} Xu`
+                            ? `Mua · ${item.price.toLocaleString('vi-VN')} Xu`
                             : `Thiếu ${(item.price - saveData.points).toLocaleString('vi-VN')} Xu`}
                         </button>
                       )}
                     </div>
                   </div>
                 );
-              }
-
-              // Ball, Pitch & Gift Box cards
-              return (
-                <div
-                  key={item.id}
-                  className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#0B0E14] p-4"
-                >
-                  <div>
-                    <div className="flex items-start gap-3">
-                      <div
-                        className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-white/15"
-                        style={{
-                          background: `linear-gradient(145deg, ${item.swatchPrimary}, ${item.swatchSecondary})`,
-                        }}
-                      >
-                        {item.kind === 'gift_box' ? (
-                          <Gift className="h-6 w-6 text-white" />
-                        ) : item.kind === 'ball' ? (
-                          <span className="h-6 w-6 rounded-full border-2 border-white/80 bg-white/25" />
-                        ) : (
-                          <span className="h-6 w-8 rounded-sm border border-white/75" />
-                        )}
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[11px] text-slate-400">
-                          {item.tag ?? item.kind}
-                        </p>
-                        <h3 className="truncate font-display text-xl font-bold text-white leading-tight">
-                          {item.name}
-                        </h3>
-                        <p className="mt-0.5 text-xs font-mono font-bold text-amber-300 tabular-nums">
-                          {item.price.toLocaleString('vi-VN')} Xu
-                        </p>
-                      </div>
-                    </div>
-                    <p className="mt-3 text-xs leading-relaxed text-slate-400">
-                      {item.subtitle}
-                    </p>
-                  </div>
-
-                  <div className="mt-4">
-                    {owned ? (
-                      equipped ? (
-                        <div className="flex items-center justify-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/12 py-2 text-xs font-semibold text-emerald-300">
-                          <Check className="h-3.5 w-3.5" />
-                          <span>Đang trang bị</span>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            item.targetItemId &&
-                            item.kind !== 'gift_box' &&
-                            onEquipItem(item.kind, item.targetItemId)
-                          }
-                          className="w-full rounded-lg border border-white/15 bg-[#171C28] py-2 text-xs font-semibold text-white hover:bg-slate-700 cursor-pointer"
-                        >
-                          Trang bị ngay
-                        </button>
-                      )
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!canAfford}
-                        onClick={() => handleBuy(item.id)}
-                        className="w-full rounded-lg bg-blue-600 py-2 text-xs font-bold text-white hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer"
-                      >
-                        {canAfford
-                          ? `Mua · ${item.price.toLocaleString('vi-VN')} Xu`
-                          : `Thiếu ${(item.price - saveData.points).toLocaleString('vi-VN')} Xu`}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+              })
+            )}
+          </div>
+        )}
       </div>
-    </div>
+    </BroadcastModal>
   );
 };

@@ -3,6 +3,7 @@ import {
   LevelData,
   ObstacleCardDef,
   ResolvedWeatherId,
+  TARGET_GOAL_Z,
   WindState,
 } from '../types/game';
 
@@ -50,8 +51,8 @@ export function generateDailyChallenge(dateKey = getTodayDateKey()): DailyChalle
   const blocker = blockers[Math.floor(rng() * blockers.length)];
   const sideRails = rng() > 0.45;
 
-  const ballX = Number(((rng() - 0.5) * 3.2).toFixed(2));
-  const ballZ = Number((2.2 + rng() * 0.9).toFixed(2));
+  const ballX = Number(((rng() - 0.5) * 4.2).toFixed(2));
+  const ballZ = Number((TARGET_GOAL_Z + 11.2 + rng() * 1.4).toFixed(2));
 
   const obstacles: ObstacleCardDef[] = [];
 
@@ -60,7 +61,7 @@ export function generateDailyChallenge(dateKey = getTodayDateKey()): DailyChalle
   obstacles.push({
     id: 'daily_gk',
     x: movingGk ? 0 : Number(((rng() - 0.5) * 1.4).toFixed(2)),
-    z: -7.68,
+    z: Number((TARGET_GOAL_Z + 0.95).toFixed(2)),
     angleDeg: 0,
     number: 1,
     name: 'DAILY GK',
@@ -78,13 +79,13 @@ export function generateDailyChallenge(dateKey = getTodayDateKey()): DailyChalle
 
   // 2 or 3 defenders
   const defCount = 2 + Math.floor(rng() * 2);
-  const wallCenterX = Number(((rng() - 0.5) * 1.6).toFixed(2));
-  const wallZ = Number((-1.2 - rng() * 1.6).toFixed(2));
+  const wallCenterX = Number(((rng() - 0.5) * 1.8).toFixed(2));
+  const wallZ = Number((TARGET_GOAL_Z + 6.3 + rng() * 1.8).toFixed(2));
   for (let i = 0; i < defCount; i++) {
     const offset = (i - (defCount - 1) / 2) * 1.12;
     obstacles.push({
       id: `daily_def_${i}`,
-      x: Number(Math.max(-3.6, Math.min(3.6, wallCenterX + offset)).toFixed(2)),
+      x: Number(Math.max(-4.8, Math.min(4.8, wallCenterX + offset)).toFixed(2)),
       z: wallZ,
       angleDeg: 0,
       number: 3 + i * 2,
@@ -99,8 +100,8 @@ export function generateDailyChallenge(dateKey = getTodayDateKey()): DailyChalle
     const tmSide = ballX > 0 ? -1 : 1;
     obstacles.push({
       id: 'daily_tm',
-      x: Number((tmSide * (1.5 + rng() * 0.9)).toFixed(2)),
-      z: Number((-1.5 - rng() * 1.2).toFixed(2)),
+      x: Number((tmSide * (1.7 + rng() * 1.1)).toFixed(2)),
+      z: Number((TARGET_GOAL_Z + 6.0 + rng() * 1.5).toFixed(2)),
       angleDeg: tmSide * -18,
       number: 14,
       name: 'KAITO',

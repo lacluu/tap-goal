@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ClipboardList,
   Clock,
   CloudLightning,
   CloudRain,
@@ -34,6 +35,7 @@ import {
   Shield,
   Shirt,
   ShoppingBag,
+  Sliders,
   Sparkles,
   Star,
   Sun,
@@ -49,6 +51,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BALL_VERSIONS,
   CUP_BRACKET_ROUNDS,
   DEFAULT_LIGHTING_LEVEL,
   FULL_MATCH_FORMATIONS,
@@ -57,8 +60,11 @@ import {
   WEATHER_MODE_DEFS,
 } from '../catalog/items';
 import {
+  DAILY_CHECKIN_REWARDS,
+  GAME_EVENTS,
   canClaimDailyCheckIn,
   countClaimableEvents,
+  countClaimableQuestsAndMissions,
 } from '../catalog/rewards';
 import { EditorDraft, GameController } from '../controllers/GameController';
 import { GameSnapshot } from '../managers/GameStateManager';
@@ -78,10 +84,17 @@ import { Tsubasa3DHud } from '../tsubasa/Tsubasa3DHud';
 import { TsubasaSimulatorModal } from '../tsubasa/TsubasaSimulatorModal';
 import { TsubasaSkillOverlay } from '../tsubasa/TsubasaSkillOverlay';
 import { Tsubasa3DMatchSnapshot } from '../tsubasa/tsubasa3dTypes';
+import {
+  BroadcastModal,
+  RewardRevealData,
+  RewardRevealOverlay,
+} from './BroadcastPrimitives';
 import { CheckInModal } from './CheckInModal';
 import { EventsModal } from './EventsModal';
+import { LobbyQuestTracker } from './LobbyQuestTracker';
 import { LockerModal } from './LockerModal';
 import { MapEditorDock } from './MapEditorDock';
+import { QuestsModal } from './QuestsModal';
 import { ReplayDock } from './ReplayDock';
 import { StageMapModal } from './StageMapModal';
 import { SavedShotsModal } from './SavedShotsModal';
@@ -138,6 +151,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
   const [showShop, setShowShop] = useState(false);
   const [showCheckIn, setShowCheckIn] = useState(false);
   const [showEvents, setShowEvents] = useState(false);
+  const [showQuests, setShowQuests] = useState(false);
   const [showTsubasaLab, setShowTsubasaLab] = useState(false);
   const [tsubasaOverlayEnabled, setTsubasaOverlayEnabled] = useState(false);
   const [tsubasaPreferredPlayerId, setTsubasaPreferredPlayerId] = useState<string | null>(null);
@@ -151,6 +165,8 @@ export const UIManager: React.FC<UIManagerProps> = ({
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showHint, setShowHint] = useState(false);
+  const [mobileControlsExpanded, setMobileControlsExpanded] = useState(false);
+  const [rewardReveal, setRewardReveal] = useState<RewardRevealData | null>(null);
   const [savedNotice, setSavedNotice] = useState('');
   const [shotSavedFlash, setShotSavedFlash] = useState(false);
   const [shotSharedFlash, setShotSharedFlash] = useState(false);
@@ -378,6 +394,9 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
   const dailyCheckInReady = canClaimDailyCheckIn(saveData);
   const claimableEventsCount = countClaimableEvents(saveData);
+  const claimableQuestsCount = countClaimableQuestsAndMissions(saveData);
+  const totalQuickNotifications =
+    (dailyCheckInReady ? 1 : 0) + claimableEventsCount + claimableQuestsCount;
   const modeLabelMap: Record<string, string> = {
     challenge: 'Challenge',
     practice: 'Practice',
@@ -385,6 +404,120 @@ export const UIManager: React.FC<UIManagerProps> = ({
     full_match: '6v6 Match',
     daily: 'Daily',
     cup: 'Cup',
+  };
+
+  const resolveCatalogItemKind = (
+    itemId?: string
+  ): 'player' | 'ball' | 'pitch' | undefined => {
+    if (!itemId) return undefined;
+    if (BALL_VERSIONS.some((b) => b.id === itemId)) return 'ball';
+    if (PITCH_THEMES.some((p) => p.id === itemId)) return 'pitch';
+    return 'player';
+  };
+
+  const handleOpenGiftBoxWithReveal = () => {
+    const res = controller?.openGiftBox() ?? {
+      ok: false,
+      summary: 'Game chưa sẵn sàng.',
+    };
+    if (res.ok) {
+      setRewardReveal({
+        source: 'gift_box',
+        title: 'Mở Hộp Quà Bí Ẩn',
+        summary: res.summary,
+        unlockedItemId: res.unlockedItemId,
+        unlockedItemKind: res.unlockedItemKind,
+      });
+    }
+    return res;
+  };
+
+  const handleClaimCheckInWithReveal = () => {
+    const res = controller?.claimDailyCheckIn() ?? {
+      ok: false,
+      day: 1,
+      summary: 'Game chưa sẵn sàng.',
+    };
+    if (res.ok) {
+      const def = DAILY_CHECKIN_REWARDS.find((r) => r.day === res.day);
+      const itemId = def?.reward.itemId;
+      setRewardReveal({
+        source: 'checkin',
+        title: `Điểm Danh Ngày ${res.day}`,
+        summary: res.summary,
+        unlockedItemId: itemId,
+        unlockedItemKind: resolveCatalogItemKind(itemId),
+      });
+    }
+    return res;
+  };
+
+  const handleClaimEventWithReveal = (eventId: string) => {
+    const res = controller?.claimEventReward(eventId) ?? {
+      ok: false,
+      summary: 'Game chưa sẵn sàng.',
+    };
+    if (res.ok) {
+      const evt = GAME_EVENTS.find((e) => e.id === eventId);
+      const itemId = evt?.reward.itemId;
+      setRewardReveal({
+        source: 'event',
+        title: 'Phần Thưởng Sự Kiện',
+        summary: res.summary,
+        unlockedItemId: itemId,
+        unlockedItemKind: resolveCatalogItemKind(itemId),
+      });
+    }
+    return res;
+  };
+
+  const handleClaimMissionWithReveal = (missionId: string) => {
+    const res = controller?.claimDailyMission(missionId) ?? {
+      ok: false,
+      summary: 'Game chưa sẵn sàng.',
+    };
+    if (res.ok) {
+      setRewardReveal({
+        source: 'quest',
+        title: 'Hoàn Thành Nhiệm Vụ Ngày',
+        summary: res.summary,
+      });
+    }
+    return res;
+  };
+
+  const handleClaimMilestoneWithReveal = (milestoneId: string) => {
+    const res = controller?.claimDailyMilestone(milestoneId) ?? {
+      ok: false,
+      summary: 'Game chưa sẵn sàng.',
+    };
+    if (res.ok) {
+      setRewardReveal({
+        source: 'quest',
+        title: 'Mở Rương Năng Động',
+        summary: res.summary,
+        unlockedItemId: res.unlockedCardId,
+        unlockedItemKind: res.unlockedCardId ? 'player' : undefined,
+      });
+    }
+    return res;
+  };
+
+  const handleClaimCareerQuestWithReveal = (questId: string) => {
+    const res = controller?.claimCareerQuest(questId) ?? {
+      ok: false,
+      summary: 'Game chưa sẵn sàng.',
+    };
+    if (res.ok) {
+      setRewardReveal({
+        source: 'quest',
+        title: 'Săn Thẻ Cầu Thủ Thành Công',
+        summary: res.summary,
+        unlockedItemId: res.unlockedCardId,
+        unlockedItemKind: res.unlockedCardId ? 'player' : undefined,
+      });
+    }
+    return res;
   };
 
   if (tsubasa3DMatch?.active) {
@@ -441,22 +574,23 @@ export const UIManager: React.FC<UIManagerProps> = ({
         />
       )}
 
-      {/* Top Bar (Clean, Airy Broadcast HUD) */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        {/* Left: Brand & Level Selector */}
-        <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-white/12 bg-[#12161F]/90 px-3.5 py-2 shadow-lg backdrop-blur-md shrink-0">
-          <span className="font-display text-xl font-extrabold italic tracking-wide text-white whitespace-nowrap shrink-0">
-            PAPER STRIKE 3D
+      {/* Single-Row Esports Broadcast Top Bar */}
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3">
+        {/* Zone 1 (Left): Brand & Stage Selector */}
+        <div className="pointer-events-auto flex min-w-0 items-center gap-2 rounded-xl broadcast-glass px-3 py-2 shrink-0 sm:gap-2.5 sm:px-3.5">
+          <span className="font-display text-lg font-extrabold italic tracking-wide text-white whitespace-nowrap shrink-0 sm:text-xl">
+            <span className="sm:hidden">PS3D</span>
+            <span className="hidden sm:inline">PAPER STRIKE 3D</span>
           </span>
-          <span className="h-4 w-px bg-white/15" aria-hidden="true" />
+          <span className="h-4 w-px bg-white/15 shrink-0" aria-hidden="true" />
           <button
             type="button"
             disabled={isReplay}
             onClick={() => setShowLevelSelect(true)}
-            className="flex items-center gap-1.5 text-xs font-medium text-slate-200 hover:text-white disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+            className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-slate-200 hover:text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
           >
-            <Grid className="h-3.5 w-3.5 text-blue-400" />
-            <span className="font-mono tabular-nums">
+            <Grid className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            <span className="font-mono tabular-nums text-sky-300">
               {isFullMatch
                 ? '6V6'
                 : isDaily
@@ -467,25 +601,25 @@ export const UIManager: React.FC<UIManagerProps> = ({
                 ? 'CUSTOM'
                 : `${String(currentLevel.id).padStart(2, '0')}/${levels.length}`}
             </span>
-            <span className="hidden sm:inline text-slate-400">·</span>
-            <span className="hidden sm:inline max-w-[160px] truncate">
+            <span className="hidden md:inline text-slate-500">·</span>
+            <span className="hidden md:inline max-w-[150px] truncate text-slate-100">
               {currentLevel.title}
             </span>
           </button>
         </div>
 
-        {/* Center: Campaign Meta OR Penalty Shootout OR Knockout Cup Scoreboard */}
+        {/* Zone 2 (Center): Broadcast Scoreboard OR Stage Meta */}
         {!isEditor && !isReplay && isShootout && shootout && (
-          <div className="pointer-events-auto flex items-center gap-3 rounded-lg border border-white/15 bg-[#16191F]/96 px-3.5 py-1.5 text-xs shadow-md">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-xl broadcast-glass px-2.5 py-1.5 text-xs sm:gap-3 sm:px-3.5">
             <div className="flex items-center gap-1.5">
               <span
                 className={`font-bold ${
-                  shootout.turn === 'p1' ? 'text-blue-400' : 'text-slate-300'
+                  shootout.turn === 'p1' ? 'text-sky-400' : 'text-slate-300'
                 }`}
               >
                 P1
               </span>
-              <div className="flex items-center gap-1">
+              <div className="hidden sm:flex items-center gap-1">
                 {Array.from({ length: Math.max(5, shootout.round) }).map(
                   (_, i) => {
                     const mark = shootout.p1Marks[i];
@@ -506,14 +640,14 @@ export const UIManager: React.FC<UIManagerProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 rounded-md bg-[#0F1115] px-2.5 py-1 font-mono text-sm font-extrabold text-white tabular-nums">
-              <span className="text-blue-400">{shootout.p1Score}</span>
+            <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#070B12] px-2.5 py-1 font-mono text-sm font-extrabold text-white tabular-nums">
+              <span className="text-sky-400">{shootout.p1Score}</span>
               <span className="text-slate-500">-</span>
               <span className="text-amber-400">{shootout.p2Score}</span>
             </div>
 
             <div className="flex items-center gap-1.5">
-              <div className="flex items-center gap-1">
+              <div className="hidden sm:flex items-center gap-1">
                 {Array.from({ length: Math.max(5, shootout.round) }).map(
                   (_, i) => {
                     const mark = shootout.p2Marks[i];
@@ -541,26 +675,26 @@ export const UIManager: React.FC<UIManagerProps> = ({
               </span>
             </div>
 
-            <span className="hidden sm:inline-block rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+            <span className="hidden lg:inline-block font-mono text-[10px] font-bold text-slate-300 tabular-nums">
               {shootout.round > 5 ? `SD ${shootout.round}` : `R${shootout.round}/5`}
             </span>
           </div>
         )}
 
         {!isEditor && !isReplay && isCup && cup && (
-          <div className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-amber-400/25 bg-[#16191F]/96 px-3.5 py-1.5 text-xs shadow-md">
-            <span className="hidden sm:inline rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-400/30 broadcast-glass px-2.5 py-1.5 text-xs sm:gap-2.5 sm:px-3.5">
+            <span className="hidden md:inline font-display text-xs font-extrabold tracking-wider text-amber-300 uppercase">
               {cup.roundName}
             </span>
             <div className="flex items-center gap-1.5">
               <span
                 className={`font-bold ${
-                  cup.turn === 'p1' ? 'text-blue-400' : 'text-slate-300'
+                  cup.turn === 'p1' ? 'text-sky-400' : 'text-slate-300'
                 }`}
               >
                 YOU
               </span>
-              <div className="flex items-center gap-1">
+              <div className="hidden sm:flex items-center gap-1">
                 {Array.from({
                   length: Math.max(cup.kicksPerTeam, cup.playerMarks.length),
                 }).map((_, i) => {
@@ -581,14 +715,14 @@ export const UIManager: React.FC<UIManagerProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 rounded-md bg-[#0F1115] px-2 py-0.5 font-mono text-sm font-extrabold text-white tabular-nums">
-              <span className="text-blue-400">{cup.playerScore}</span>
+            <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#070B12] px-2 py-0.5 font-mono text-sm font-extrabold text-white tabular-nums">
+              <span className="text-sky-400">{cup.playerScore}</span>
               <span className="text-slate-500">-</span>
               <span className="text-amber-400">{cup.cpuScore}</span>
             </div>
 
             <div className="flex items-center gap-1.5">
-              <div className="flex items-center gap-1">
+              <div className="hidden sm:flex items-center gap-1">
                 {Array.from({
                   length: Math.max(cup.kicksPerTeam, cup.cpuMarks.length),
                 }).map((_, i) => {
@@ -608,7 +742,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
                 })}
               </div>
               <span
-                className={`max-w-[85px] truncate font-bold ${
+                className={`max-w-[70px] truncate font-bold ${
                   cup.turn === 'cpu' ? 'text-amber-400' : 'text-slate-300'
                 }`}
               >
@@ -616,39 +750,39 @@ export const UIManager: React.FC<UIManagerProps> = ({
               </span>
             </div>
 
-            <span className="hidden md:inline font-mono text-[10px] font-bold text-emerald-400 tabular-nums">
+            <span className="hidden xl:inline font-mono text-[10px] font-bold text-emerald-400 tabular-nums">
               {cup.totalCupPoints} pts
             </span>
           </div>
         )}
 
         {!isEditor && !isReplay && isFullMatch && fullMatch && (
-          <div className="pointer-events-auto flex items-center gap-3 rounded-lg border border-white/15 bg-[#16191F]/96 px-3.5 py-1.5 text-xs shadow-md">
-            <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-slate-300 tabular-nums">
-              <span>{fullMatch.half === 1 ? '1H' : '2H'}</span>
-              <span className="text-slate-500">·</span>
+          <div className="pointer-events-auto flex items-center gap-2 rounded-xl broadcast-glass px-2.5 py-1.5 text-xs sm:gap-3 sm:px-3.5">
+            <div className="flex items-center gap-1 font-mono text-[11px] font-bold text-slate-300 tabular-nums">
+              <span className="text-sky-300">{fullMatch.half === 1 ? '1H' : '2H'}</span>
+              <span className="text-slate-600">·</span>
               <span className="text-white">
                 {formatMatchClock(fullMatch.halfSecondsLeft)}
               </span>
             </div>
 
-            <span className="h-4 w-px bg-white/12" aria-hidden="true" />
+            <span className="hidden sm:inline h-4 w-px bg-white/12" aria-hidden="true" />
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <span
-                className={`font-bold ${
-                  fullMatch.turn === 'p1' ? 'text-blue-400' : 'text-slate-300'
+                className={`hidden md:inline font-bold ${
+                  fullMatch.turn === 'p1' ? 'text-sky-400' : 'text-slate-300'
                 }`}
               >
                 {fullMatch.team1.name}
               </span>
-              <div className="flex items-center gap-1.5 rounded-md bg-[#0F1115] px-2.5 py-0.5 font-mono text-sm font-extrabold text-white tabular-nums">
-                <span className="text-blue-400">{fullMatch.team1.score}</span>
+              <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#070B12] px-2 py-0.5 font-mono text-sm font-extrabold text-white tabular-nums">
+                <span className="text-sky-400">{fullMatch.team1.score}</span>
                 <span className="text-slate-500">-</span>
                 <span className="text-amber-400">{fullMatch.team2.score}</span>
               </div>
               <span
-                className={`font-bold ${
+                className={`hidden md:inline font-bold ${
                   fullMatch.turn === 'p2' ? 'text-amber-400' : 'text-slate-300'
                 }`}
               >
@@ -670,31 +804,31 @@ export const UIManager: React.FC<UIManagerProps> = ({
               <span>{Math.ceil(fullMatch.turnSecondsLeft)}s</span>
             </div>
 
-            <span className="hidden lg:inline font-mono text-[11px] text-slate-400 tabular-nums">
+            <span className="hidden xl:inline font-mono text-[11px] text-slate-400 tabular-nums">
               TO {fullMatch.team1.pausesLeft}·{fullMatch.team2.pausesLeft}
             </span>
           </div>
         )}
 
         {!isEditor && !isReplay && !isShootout && !isCup && !isFullMatch && (
-          <div className="pointer-events-auto hidden xl:flex items-center gap-3 rounded-lg border border-white/12 bg-[#16191F]/94 px-4 py-2 text-xs text-slate-300 shadow-sm">
-            <span className="font-medium text-white">{currentLevel.category}</span>
+          <div className="pointer-events-auto hidden xl:flex items-center gap-3 rounded-xl broadcast-glass px-4 py-2 text-xs text-slate-300">
+            <span className="font-semibold text-white">{currentLevel.category}</span>
             {currentLevel.goalBlocker && currentLevel.goalBlocker !== 'none' && (
               <>
-                <span aria-hidden="true">·</span>
-                <span className="text-sky-300 font-medium">
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="text-sky-300 font-semibold">
                   {GOAL_BLOCKER_LABELS[currentLevel.goalBlocker]}
                 </span>
               </>
             )}
-            <span aria-hidden="true">·</span>
+            <span aria-hidden="true" className="text-slate-600">·</span>
             {isChallenge || isDaily ? (
               <span className="font-mono tabular-nums">
-                Placements:{' '}
+                Lượt đặt:{' '}
                 <strong
                   className={
                     snapshot.repositionsLeft === 0
-                      ? 'text-red-400'
+                      ? 'text-rose-400'
                       : 'text-emerald-400'
                   }
                 >
@@ -704,47 +838,40 @@ export const UIManager: React.FC<UIManagerProps> = ({
                 </strong>
               </span>
             ) : (
-              <span className="font-medium text-emerald-400">
-                Practice · Trajectory Preview
+              <span className="font-semibold text-emerald-400">
+                Practice · Dự đoán quỹ đạo
               </span>
             )}
             {currentLevel.goalTargets && currentLevel.goalTargets.length > 0 && (
               <>
-                <span aria-hidden="true">·</span>
-                <span className="flex items-center gap-1 text-amber-300 font-medium">
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="flex items-center gap-1 text-amber-300 font-semibold">
                   <Target className="h-3 w-3" />
                   <span>
-                    {currentLevel.goalTargets.length} Ring
-                    {currentLevel.goalTargets.length > 1 ? 's' : ''}
+                    {currentLevel.goalTargets.length} Vòng thưởng
                   </span>
                 </span>
-              </>
-            )}
-            {currentLevel.sideRails && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-amber-300">Side Rails</span>
               </>
             )}
           </div>
         )}
 
-        {/* Right: Coins/Shop + Check-in + Events + Tsubasa Lab + Mode Picker + Tools Menu */}
+        {/* Zone 3 (Right): Compact Single-Row Coins + Mode + Quick Features Hub */}
         <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
           {isTestingCustom && !isEditor && (
             <button
               type="button"
               onClick={() => controller?.returnFromTestToEditor()}
-              className="flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer whitespace-nowrap"
+              className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer whitespace-nowrap"
             >
               <Edit3 className="h-3.5 w-3.5" />
-              <span>Back to Editor</span>
+              <span className="hidden sm:inline">Về Map Studio</span>
             </button>
           )}
 
           {!isEditor && !isReplay && (
             <>
-              {/* Cửa hàng + Xu */}
+              {/* Coins & Shop Shortcut */}
               <button
                 type="button"
                 onClick={() => {
@@ -753,78 +880,16 @@ export const UIManager: React.FC<UIManagerProps> = ({
                   setShowShop(true);
                 }}
                 title="Cửa hàng trang bị & Hộp quà"
-                className="flex items-center gap-1.5 rounded-xl border border-amber-400/25 bg-[#12161F]/90 px-3 py-2 text-xs font-semibold text-amber-300 shadow-md backdrop-blur-md hover:bg-[#1A202D] cursor-pointer whitespace-nowrap"
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-400/30 broadcast-glass px-2.5 py-1.5 text-xs font-bold text-amber-300 transition-colors hover:border-amber-400/60 hover:text-amber-200 cursor-pointer whitespace-nowrap sm:px-3"
               >
-                <Coins className="h-3.5 w-3.5 text-amber-400" />
+                <Coins className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                 <span className="font-mono tabular-nums">
                   {saveData.points.toLocaleString('vi-VN')}
                 </span>
                 <ShoppingBag className="h-3.5 w-3.5 hidden sm:inline text-amber-200" />
               </button>
 
-              {/* Điểm danh hằng ngày */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowModeMenu(false);
-                  setShowToolsMenu(false);
-                  setShowCheckIn(true);
-                }}
-                title="Điểm danh nhận quà 7 ngày"
-                className={`relative flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium shadow-md backdrop-blur-md cursor-pointer whitespace-nowrap ${
-                  dailyCheckInReady
-                    ? 'border-emerald-400/45 bg-emerald-500/18 text-emerald-200 hover:bg-emerald-500/25'
-                    : 'border-white/12 bg-[#12161F]/90 text-slate-200 hover:bg-[#1A202D]'
-                }`}
-              >
-                <CalendarCheck2 className="h-3.5 w-3.5 text-emerald-400" />
-                <span className="hidden lg:inline">Điểm danh</span>
-              </button>
-
-              {/* Sự kiện & Phần thưởng */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowModeMenu(false);
-                  setShowToolsMenu(false);
-                  setShowEvents(true);
-                }}
-                title="Sự kiện nhận quà, cầu thủ & bóng"
-                className={`relative flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium shadow-md backdrop-blur-md cursor-pointer whitespace-nowrap ${
-                  claimableEventsCount > 0
-                    ? 'border-pink-400/45 bg-pink-500/18 text-pink-200 hover:bg-pink-500/25'
-                    : 'border-white/12 bg-[#12161F]/90 text-slate-200 hover:bg-[#1A202D]'
-                }`}
-              >
-                <Gift className="h-3.5 w-3.5 text-pink-400" />
-                <span className="hidden lg:inline">Sự kiện</span>
-                {claimableEventsCount > 0 && (
-                  <span className="font-mono text-[10px] font-bold text-pink-200 tabular-nums">
-                    ({claimableEventsCount})
-                  </span>
-                )}
-              </button>
-
-              {/* Khu vực riêng: Phòng Giả Lập Captain Tsubasa */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowModeMenu(false);
-                  setShowToolsMenu(false);
-                  setShowTsubasaLab(true);
-                }}
-                title="Giả lập cầu thủ Captain Tsubasa & nhận diện skill (tách riêng)"
-                className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold shadow-md backdrop-blur-md cursor-pointer whitespace-nowrap ${
-                  tsubasaOverlayEnabled
-                    ? 'border-sky-400 bg-sky-600 text-white hover:bg-sky-500'
-                    : 'border-sky-400/35 bg-[#12161F]/90 text-sky-300 hover:bg-[#1A202D]'
-                }`}
-              >
-                <Flame className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Tsubasa</span>
-              </button>
-
-              {/* Dropdown chọn chế độ chơi */}
+              {/* Mode Selector */}
               <div className="relative">
                 <button
                   type="button"
@@ -832,14 +897,14 @@ export const UIManager: React.FC<UIManagerProps> = ({
                     setShowToolsMenu(false);
                     setShowModeMenu((v) => !v);
                   }}
-                  className="flex items-center gap-1.5 rounded-xl border border-white/12 bg-[#12161F]/90 px-3 py-2 text-xs font-semibold text-white shadow-md backdrop-blur-md hover:bg-[#1A202D] cursor-pointer whitespace-nowrap"
+                  className="flex min-h-[38px] items-center gap-1 rounded-xl broadcast-glass px-2.5 py-1.5 text-xs font-bold text-white transition-colors hover:border-sky-400/45 cursor-pointer whitespace-nowrap sm:px-3"
                 >
                   <span>{modeLabelMap[snapshot.mode] ?? 'Mode'}</span>
                   <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
                 </button>
 
                 {showModeMenu && (
-                  <div className="absolute right-0 top-11 z-40 w-48 overflow-hidden rounded-xl border border-white/15 bg-[#12161F]/98 p-1.5 shadow-2xl backdrop-blur-md">
+                  <div className="animate-drawer-in absolute right-0 top-12 z-40 w-52 overflow-hidden rounded-2xl broadcast-glass p-1.5">
                     {(
                       [
                         { id: 'challenge', label: 'Challenge (80 Màn)', icon: Grid },
@@ -860,9 +925,9 @@ export const UIManager: React.FC<UIManagerProps> = ({
                             setShowModeMenu(false);
                             handleToggleMode(m.id);
                           }}
-                          className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium cursor-pointer ${
+                          className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold cursor-pointer ${
                             active
-                              ? 'bg-blue-600 text-white'
+                              ? 'bg-sky-600 text-white'
                               : 'text-slate-200 hover:bg-white/10'
                           }`}
                         >
@@ -880,7 +945,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
                   type="button"
                   onClick={() => controller?.openReplay()}
                   title="Xem lại pha bóng quay chậm"
-                  className="rounded-xl border border-amber-400/35 bg-[#12161F]/90 p-2 text-amber-300 shadow-md backdrop-blur-md hover:bg-[#1A202D] cursor-pointer"
+                  className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-amber-400/35 broadcast-glass p-2 text-amber-300 hover:border-amber-400/60 cursor-pointer"
                 >
                   <Video className="h-4 w-4" />
                 </button>
@@ -893,14 +958,14 @@ export const UIManager: React.FC<UIManagerProps> = ({
                   controller?.resetCurrentLevel();
                 }}
                 title="Đặt lại màn chơi"
-                className="rounded-xl border border-white/12 bg-[#12161F]/90 p-2 text-slate-200 shadow-md backdrop-blur-md hover:bg-[#1A202D] hover:text-white cursor-pointer"
+                className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl broadcast-glass p-2 text-slate-200 hover:text-white cursor-pointer"
               >
                 <RotateCcw className="h-4 w-4" />
               </button>
             </>
           )}
 
-          {/* Menu tiện ích gọn gàng */}
+          {/* Quick Features Hub Launcher */}
           <div className="relative">
             <button
               type="button"
@@ -908,161 +973,334 @@ export const UIManager: React.FC<UIManagerProps> = ({
                 setShowModeMenu(false);
                 setShowToolsMenu((v) => !v);
               }}
-              aria-label="Mở menu tiện ích"
-              className="flex items-center gap-1.5 rounded-xl border border-white/12 bg-[#12161F]/90 px-2.5 py-2 text-xs font-medium text-slate-200 shadow-md backdrop-blur-md hover:bg-[#1A202D] hover:text-white cursor-pointer"
+              aria-label="Mở menu tính năng nhanh"
+              className={`relative flex min-h-[38px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap sm:px-3 ${
+                showToolsMenu
+                  ? 'bg-sky-600 text-white border border-sky-400'
+                  : totalQuickNotifications > 0
+                  ? 'broadcast-glass border-emerald-400/45 text-white hover:border-emerald-400/75'
+                  : 'broadcast-glass text-slate-200 hover:text-white'
+              }`}
             >
               <Menu className="h-4 w-4" />
+              <span className="hidden md:inline">Tính năng</span>
+              {totalQuickNotifications > 0 && (
+                <span className="font-mono text-[11px] font-extrabold text-amber-300 tabular-nums">
+                  ({totalQuickNotifications})
+                </span>
+              )}
             </button>
 
             {showToolsMenu && (
-              <div className="absolute right-0 top-11 z-40 w-56 overflow-hidden rounded-xl border border-white/15 bg-[#12161F]/98 p-1.5 shadow-2xl backdrop-blur-md">
+              <div className="animate-drawer-in absolute right-0 top-12 z-40 max-h-[80dvh] w-[308px] sm:w-[348px] overflow-y-auto broadcast-scroll rounded-2xl broadcast-glass p-3">
                 {!isEditor && !isReplay && (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowToolsMenu(false);
-                        setShowLocker(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-                    >
-                      <Shirt className="h-3.5 w-3.5 text-sky-400" />
-                      <span>Tủ đồ (Cards, Bóng, Sân)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowToolsMenu(false);
-                        controller?.enterMapEditor();
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-                    >
-                      <MapIcon className="h-3.5 w-3.5 text-amber-400" />
-                      <span>Map Studio (Tự tạo sân)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowToolsMenu(false);
-                        setShowTrophies(true);
-                      }}
-                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Trophy className="h-3.5 w-3.5 text-amber-400" />
-                        <span>Phòng Cúp &amp; BXH</span>
+                    <div className="mb-2 flex items-center justify-between px-1">
+                      <span className="font-display text-sm font-extrabold tracking-wider text-slate-300 uppercase">
+                        Trung Tâm Tính Năng
                       </span>
-                      <span className="font-mono text-[11px] text-amber-300 tabular-nums">
-                        {saveData.cupTrophies}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowToolsMenu(false);
-                        setShowSavedShots(true);
-                      }}
-                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Bookmark className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>Cú sút đã lưu</span>
-                      </span>
-                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                        {saveData.savedShots.length}
-                      </span>
-                    </button>
-                    <div className="my-1 h-px bg-white/10" />
+                      {tsubasaOverlayEnabled && (
+                        <span className="font-mono text-[10px] font-bold text-sky-300">
+                          Tsubasa Radar: BẬT
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Primary Feature Grid (2x2) */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowCheckIn(true);
+                        }}
+                        className={`flex min-h-[56px] flex-col justify-between rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                          dailyCheckInReady
+                            ? 'border-emerald-400/45 bg-emerald-500/14 text-white hover:bg-emerald-500/22'
+                            : 'broadcast-card text-slate-200 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <CalendarCheck2 className="h-4 w-4 text-emerald-400" />
+                          {dailyCheckInReady && (
+                            <span className="font-mono text-[10px] font-extrabold text-emerald-300">
+                              Sẵn sàng
+                            </span>
+                          )}
+                        </div>
+                        <span className="mt-1.5 text-xs font-bold">Điểm danh 7N</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowEvents(true);
+                        }}
+                        className={`flex min-h-[56px] flex-col justify-between rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                          claimableEventsCount > 0
+                            ? 'border-pink-400/45 bg-pink-500/14 text-white hover:bg-pink-500/22'
+                            : 'broadcast-card text-slate-200 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <Gift className="h-4 w-4 text-pink-400" />
+                          {claimableEventsCount > 0 && (
+                            <span className="font-mono text-[10px] font-extrabold text-pink-300 tabular-nums">
+                              {claimableEventsCount} quà
+                            </span>
+                          )}
+                        </div>
+                        <span className="mt-1.5 text-xs font-bold">Sự kiện &amp; Quà</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowQuests(true);
+                        }}
+                        className={`flex min-h-[56px] flex-col justify-between rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                          claimableQuestsCount > 0
+                            ? 'border-sky-400/50 bg-sky-500/16 text-white hover:bg-sky-500/25'
+                            : 'broadcast-card text-slate-200 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <ClipboardList className="h-4 w-4 text-sky-400" />
+                          {claimableQuestsCount > 0 && (
+                            <span className="font-mono text-[10px] font-extrabold text-sky-300 tabular-nums">
+                              {claimableQuestsCount} nhận
+                            </span>
+                          )}
+                        </div>
+                        <span className="mt-1.5 text-xs font-bold">Nhiệm vụ &amp; Thẻ</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowTsubasaLab(true);
+                        }}
+                        className={`flex min-h-[56px] flex-col justify-between rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                          tsubasaOverlayEnabled
+                            ? 'border-orange-400/55 bg-orange-500/18 text-white hover:bg-orange-500/26'
+                            : 'broadcast-card text-slate-200 hover:border-sky-400/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <Flame className="h-4 w-4 text-orange-400" />
+                          <span className="font-mono text-[10px] font-bold text-orange-300">
+                            {tsubasaOverlayEnabled ? 'ON' : 'LAB'}
+                          </span>
+                        </div>
+                        <span className="mt-1.5 text-xs font-bold">Captain Tsubasa</span>
+                      </button>
+                    </div>
+
+                    {/* Collection & Tools List */}
+                    <div className="mt-2.5 space-y-1 border-t border-white/10 pt-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowShop(true);
+                        }}
+                        className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/8 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <ShoppingBag className="h-4 w-4 text-amber-400" />
+                          <span>Cửa hàng &amp; Hộp quà</span>
+                        </span>
+                        <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                          {saveData.giftBoxCount > 0 ? `${saveData.giftBoxCount} hộp` : 'FO4'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowLocker(true);
+                        }}
+                        className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/8 cursor-pointer"
+                      >
+                        <Shirt className="h-4 w-4 text-sky-400" />
+                        <span>Tủ đồ (Cards, Bóng, Sân)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          controller?.enterMapEditor();
+                        }}
+                        className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/8 cursor-pointer"
+                      >
+                        <MapIcon className="h-4 w-4 text-amber-400" />
+                        <span>Map Studio (Tự tạo sân)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowTrophies(true);
+                        }}
+                        className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/8 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Trophy className="h-4 w-4 text-amber-400" />
+                          <span>Phòng Cúp &amp; BXH</span>
+                        </span>
+                        <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                          {saveData.cupTrophies} cúp
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setShowSavedShots(true);
+                        }}
+                        className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/8 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Bookmark className="h-4 w-4 text-emerald-400" />
+                          <span>Cú sút đã lưu</span>
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                          {saveData.savedShots.length}
+                        </span>
+                      </button>
+
+                      {snapshot.hasReplayAvailable && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowToolsMenu(false);
+                            controller?.openReplay();
+                          }}
+                          className="sm:hidden flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-white/8 cursor-pointer"
+                        >
+                          <Video className="h-4 w-4" />
+                          <span>Xem lại pha bóng (Replay)</span>
+                        </button>
+                      )}
+                    </div>
                   </>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowToolsMenu(false);
-                    setShowPitchLight((v) => !v);
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5">
-                    {snapshot.activeWeather === 'storm' ? (
-                      <CloudLightning className="h-3.5 w-3.5 text-indigo-300" />
-                    ) : snapshot.activeWeather === 'rain' ? (
-                      <CloudRain className="h-3.5 w-3.5 text-sky-300" />
-                    ) : snapshot.activeWeather === 'breezy' ? (
-                      <Wind className="h-3.5 w-3.5 text-cyan-300" />
-                    ) : (
-                      <Sun className="h-3.5 w-3.5 text-amber-300" />
-                    )}
-                    <span>Thời tiết &amp; Ánh sáng</span>
-                  </span>
-                  <span className="font-mono text-[10px] text-cyan-300 tabular-nums">
-                    {snapshot.wind.speedKmh > 0 ? `${snapshot.wind.speedKmh} km/h` : 'Êm'}
-                  </span>
-                </button>
+                <div className="mt-2 space-y-1 border-t border-white/10 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      setShowPitchLight((v) => !v);
+                    }}
+                    className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/8 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      {snapshot.activeWeather === 'storm' ? (
+                        <CloudLightning className="h-4 w-4 text-indigo-300" />
+                      ) : snapshot.activeWeather === 'rain' ? (
+                        <CloudRain className="h-4 w-4 text-sky-300" />
+                      ) : snapshot.activeWeather === 'breezy' ? (
+                        <Wind className="h-4 w-4 text-cyan-300" />
+                      ) : (
+                        <Sun className="h-4 w-4 text-amber-300" />
+                      )}
+                      <span>Thời tiết &amp; Ánh sáng</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-cyan-300 tabular-nums">
+                      {snapshot.wind.speedKmh > 0 ? `${snapshot.wind.speedKmh} km/h` : 'Êm'}
+                    </span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    controller?.toggleMute();
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5">
-                    {saveData.soundMuted ? (
-                      <VolumeX className="h-3.5 w-3.5 text-slate-400" />
-                    ) : (
-                      <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
-                    )}
-                    <span>Âm thanh</span>
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    {saveData.soundMuted ? 'Tắt' : 'Bật'}
-                  </span>
-                </button>
+                  <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => controller?.toggleMute()}
+                      className="flex min-h-[38px] items-center justify-between rounded-xl border border-white/10 bg-[#0A0F1A] px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-white/25 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        {saveData.soundMuted ? (
+                          <VolumeX className="h-3.5 w-3.5 text-slate-400" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                        )}
+                        <span>Âm</span>
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400">
+                        {saveData.soundMuted ? 'OFF' : 'ON'}
+                      </span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    controller?.toggleHaptics();
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Vibrate
-                      className={`h-3.5 w-3.5 ${
-                        saveData.hapticsEnabled === false
-                          ? 'text-slate-400'
-                          : 'text-amber-400'
-                      }`}
-                    />
-                    <span>Rung phản hồi</span>
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    {saveData.hapticsEnabled === false ? 'Tắt' : 'Bật'}
-                  </span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => controller?.toggleHaptics()}
+                      className="flex min-h-[38px] items-center justify-between rounded-xl border border-white/10 bg-[#0A0F1A] px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-white/25 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <Vibrate
+                          className={`h-3.5 w-3.5 ${
+                            saveData.hapticsEnabled === false
+                              ? 'text-slate-400'
+                              : 'text-amber-400'
+                          }`}
+                        />
+                        <span>Rung</span>
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400">
+                        {saveData.hapticsEnabled === false ? 'OFF' : 'ON'}
+                      </span>
+                    </button>
+                  </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowToolsMenu(false);
-                    setShowHelp(true);
-                  }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-                >
-                  <HelpCircle className="h-3.5 w-3.5 text-slate-300" />
-                  <span>Hướng dẫn chơi</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      setShowHelp(true);
+                    }}
+                    className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-white/8 hover:text-white cursor-pointer"
+                  >
+                    <HelpCircle className="h-4 w-4" />
+                    <span>Hướng dẫn chơi</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
         </div>
       </header>
 
+      {/* Compact Collapsible Lobby Quest Tracker (HUD Left Side) */}
+      {!isEditor &&
+        !isReplay &&
+        snapshot.state !== 'SIMULATING' &&
+        !showShop &&
+        !showQuests &&
+        !showLevelSelect &&
+        !showLocker &&
+        !showTrophies &&
+        !showCheckIn &&
+        !showEvents &&
+        !showTsubasaLab && (
+          <LobbyQuestTracker
+            saveData={saveData}
+            onClaimMission={handleClaimMissionWithReveal}
+            onClaimMilestone={handleClaimMilestoneWithReveal}
+            onClaimQuest={handleClaimCareerQuestWithReveal}
+            onOpenModal={() => setShowQuests(true)}
+          />
+        )}
+
       {/* Quick Weather, Wind Gusts, Stadium Lighting & Pitch Surface Popover */}
       {showPitchLight && (
-        <div className="pointer-events-auto fixed right-4 top-16 z-30 max-h-[82vh] w-80 overflow-y-auto rounded-xl border border-white/15 bg-[#16191F]/98 p-4 shadow-2xl">
+        <div className="animate-drawer-in pointer-events-auto fixed right-3 top-16 z-30 max-h-[82vh] w-[calc(100vw-24px)] max-w-80 overflow-y-auto broadcast-scroll rounded-2xl broadcast-glass p-4 sm:right-5">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-bold text-white">
               <Wind className="h-3.5 w-3.5 text-cyan-300" />
@@ -1252,17 +1490,17 @@ export const UIManager: React.FC<UIManagerProps> = ({
       {statusGuidance &&
         snapshot.state !== 'LEVEL_COMPLETE' &&
         snapshot.state !== 'FAILED' && (
-          <div className="pointer-events-none absolute inset-x-0 top-16 z-10 flex justify-center px-4">
-            <div className="pointer-events-auto flex items-center gap-3 rounded-xl border border-white/12 bg-[#12161F]/88 px-3.5 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur-md">
-              <span>{statusGuidance}</span>
+          <div className="pointer-events-none absolute inset-x-0 top-14 sm:top-16 z-10 flex justify-center px-3">
+            <div className="pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl broadcast-glass px-3 py-1.5 text-[11px] sm:text-xs text-slate-200">
+              <span className="truncate">{statusGuidance}</span>
               {!currentLevel.isCustom && !isCup && !isShootout && !isFullMatch && (
                 <button
                   type="button"
                   onClick={() => setShowHint((h) => !h)}
-                  className="flex items-center gap-1 text-amber-300 hover:text-amber-200 font-medium cursor-pointer whitespace-nowrap"
+                  className="flex items-center gap-1 text-amber-300 hover:text-amber-200 font-bold cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Lightbulb className="h-3.5 w-3.5" />
-                  <span>{showHint ? 'Hide Hint' : 'Hint'}</span>
+                  <span>{showHint ? 'Ẩn gợi ý' : 'Gợi ý'}</span>
                 </button>
               )}
             </div>
@@ -1272,7 +1510,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
       {/* Shot Bonus Toast (1-2 Wall-Pass or Goal Target Ring) */}
       {snapshot.shotBonusBanner && !isEditor && !isReplay && (
         <div className="pointer-events-none absolute inset-x-0 top-24 z-20 flex justify-center px-4">
-          <div className="flex items-center gap-2 rounded-lg border border-amber-400/50 bg-[#16191F]/96 px-4 py-1.5 text-xs font-bold tracking-wide text-amber-300 shadow-lg">
+          <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 broadcast-glass px-4 py-1.5 text-xs font-bold tracking-wide text-amber-300">
             <Sparkles className="h-3.5 w-3.5 text-amber-400" />
             <span>{snapshot.shotBonusBanner}</span>
           </div>
@@ -1281,16 +1519,16 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {showHint && !isEditor && !isReplay && (
         <div className="pointer-events-none absolute inset-x-0 top-26 z-10 flex justify-center px-4">
-          <div className="pointer-events-auto max-w-lg rounded-lg border border-amber-400/30 bg-[#16191F]/95 px-4 py-2.5 text-xs text-amber-100 shadow-md">
+          <div className="pointer-events-auto max-w-lg rounded-xl border border-amber-400/35 broadcast-glass px-4 py-2.5 text-xs text-amber-100">
             <div className="flex items-start justify-between gap-3">
               <p>{currentLevel.hint}</p>
               {!isChallenge && !isDaily && !currentLevel.isCustom && (
                 <button
                   type="button"
                   onClick={() => controller?.applyPracticeHintSetup()}
-                  className="shrink-0 rounded-md bg-amber-500/20 px-2.5 py-1 font-medium text-amber-200 hover:bg-amber-500/30 cursor-pointer whitespace-nowrap"
+                  className="shrink-0 rounded-lg bg-amber-500/20 px-2.5 py-1 font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer whitespace-nowrap"
                 >
-                  Load Setup
+                  Thử thế sút
                 </button>
               )}
             </div>
@@ -1301,18 +1539,18 @@ export const UIManager: React.FC<UIManagerProps> = ({
       {/* Goal Flash Banner */}
       {snapshot.state === 'GOAL' && (
         <div className="pointer-events-none absolute inset-x-0 top-28 z-20 flex justify-center px-4">
-          <div className="animate-goal-pop rounded-xl border border-emerald-400/40 bg-[#16191F]/96 px-10 py-4 text-center shadow-2xl">
+          <div className="animate-goal-pop rounded-2xl border border-emerald-400/45 broadcast-glass px-10 py-4 text-center shadow-[0_20px_50px_rgba(16,185,129,0.28)]">
             <p className="font-display text-5xl font-extrabold italic tracking-wider text-emerald-400">
               GOAL!
             </p>
-            <p className="mt-1 text-xs font-medium text-slate-300">
+            <p className="mt-1 text-xs font-semibold text-slate-200">
               {isFullMatch && fullMatch
                 ? `${
                     fullMatch.lastGoalTeam === 'p2'
                       ? fullMatch.team2.name
                       : fullMatch.team1.name
-                  } Scores!`
-                : `${currentLevel.title} Cleared`}
+                  } ghi bàn!`
+                : `Hoàn thành ${currentLevel.title}`}
             </p>
           </div>
         </div>
@@ -1359,43 +1597,43 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {/* Collapsible Bottom Control Dock (Gameplay Mode) */}
       {!isEditor && !isReplay && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-3 z-20 flex flex-col items-center px-3">
+        <div className="pointer-events-none fixed inset-x-0 bottom-2.5 sm:bottom-3 z-20 flex flex-col items-center px-2.5 sm:px-3">
           <button
             type="button"
             onClick={() => setDockOpen((prev) => !prev)}
-            className="pointer-events-auto mb-1.5 flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#12161F]/90 px-3 py-1 text-xs font-medium text-slate-300 shadow-md backdrop-blur-md hover:bg-[#1A202D] hover:text-white cursor-pointer"
+            className="pointer-events-auto mb-1.5 flex items-center gap-1.5 rounded-xl broadcast-glass px-3 py-1 text-[11px] font-semibold text-slate-300 hover:text-white cursor-pointer"
           >
             {dockOpen ? (
               <>
                 <ChevronDown className="h-3.5 w-3.5" />
-                <span>Hide Controls</span>
+                <span>Thu gọn HUD</span>
               </>
             ) : (
               <>
                 <ChevronUp className="h-3.5 w-3.5" />
-                <span>Show Controls</span>
+                <span>Hiện điều khiển</span>
               </>
             )}
           </button>
 
           {dockOpen && isKeeperSetup && (shootout || cup) && (
-            <div className="pointer-events-auto flex w-full max-w-[780px] flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-[#16191F]/96 px-4 py-3 shadow-xl">
+            <div className="pointer-events-auto flex w-full max-w-[780px] flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/35 broadcast-glass px-4 py-3">
               <div className="flex items-center gap-2 text-xs text-amber-200">
                 <Shield className="h-4 w-4 text-amber-400 shrink-0" />
-                <span className="font-semibold">
+                <span className="font-bold">
                   {isCup && cup
-                    ? `Defend vs ${cup.opponentName} — Your Keeper`
+                    ? `Phòng ngự vs ${cup.opponentName} — Thủ môn của bạn`
                     : shootout?.opponent === 'cpu'
-                    ? 'Your Keeper Setup'
+                    ? 'Đặt vị trí Thủ môn'
                     : shootout?.turn === 'p1'
-                    ? 'Player 2 Keeper Setup'
-                    : 'Player 1 Keeper Setup'}
+                    ? 'Player 2 đặt Thủ môn'
+                    : 'Player 1 đặt Thủ môn'}
                 </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
                 <label className="flex items-center gap-2 text-[11px] text-slate-300">
-                  <span>Position X</span>
+                  <span>Vị trí X</span>
                   <input
                     type="range"
                     min={-138}
@@ -1429,7 +1667,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
                 </label>
 
                 <label className="flex items-center gap-2 text-[11px] text-slate-300">
-                  <span>Angle</span>
+                  <span>Góc</span>
                   <input
                     type="range"
                     min={-32}
@@ -1460,7 +1698,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
                     }}
                     className="w-20 accent-amber-400 cursor-pointer"
                   />
-                  <span className="w-8 font-mono text-amber-300">
+                  <span className="w-8 font-mono text-amber-300 tabular-nums">
                     {isCup
                       ? liveCupKeeperPose.angleDeg
                       : shootout?.keeperAngleDeg ?? 0}
@@ -1476,370 +1714,388 @@ export const UIManager: React.FC<UIManagerProps> = ({
                     ? controller?.confirmCupKeeperSetup()
                     : controller?.confirmShootoutKeeperSetup()
                 }
-                className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer whitespace-nowrap"
+                className="min-h-[42px] rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer whitespace-nowrap"
               >
                 {isCup || shootout?.opponent === 'cpu'
-                  ? 'Defend Kick'
-                  : 'Lock Keeper'}
+                  ? 'Sẵn sàng cản phá'
+                  : 'Khóa Thủ môn'}
               </button>
             </div>
           )}
 
           {dockOpen && !isKeeperSetup && (
-            <div className="pointer-events-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/12 bg-[#12161F]/92 px-4 py-2.5 shadow-2xl backdrop-blur-md">
-              {/* Group 1: Cam + Aim Face + Shot Technique + Clear */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleCycleCamera}
-                  title="Cycle Camera View (Default / Low / Top / Side)"
-                  className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0F1115] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-white/25 hover:text-white cursor-pointer whitespace-nowrap"
+            <div className="pointer-events-auto flex w-full max-w-[1040px] flex-col gap-2 rounded-2xl broadcast-glass px-3 py-2.5 sm:px-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {/* Group 1 & 2: Precision Tuning (Collapsed behind 1 tap on narrow mobile <640px, always shown on sm+) */}
+                <div
+                  className={`${
+                    mobileControlsExpanded ? 'flex' : 'hidden sm:flex'
+                  } w-full sm:w-auto flex-wrap items-center gap-1.5 pb-1 sm:pb-0 border-b border-white/10 sm:border-b-0`}
                 >
-                  <Eye className="h-3.5 w-3.5 text-sky-400" />
-                  <span>Cam: {CAM_LABELS[activeCam]}</span>
-                </button>
-
-                {!isFullMatch && (
                   <button
                     type="button"
-                    onClick={() =>
-                      controller?.setPlacementFaceMode(
-                        snapshot.placementFaceMode === 'ball' ? 'goal' : 'ball'
-                      )
-                    }
-                    title="Toggle whether clicking places striker facing Ball center or Goal Line"
-                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap ${
-                      snapshot.placementFaceMode === 'goal'
-                        ? 'border-amber-400/40 bg-amber-500/20 text-amber-200'
-                        : 'border-white/10 bg-[#0F1115] text-slate-200 hover:border-white/25'
-                    }`}
+                    onClick={handleCycleCamera}
+                    title="Đổi góc Camera (Mặc định / Thấp / Cao / Cạnh)"
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/12 bg-[#070B12] px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-white/25 hover:text-white cursor-pointer whitespace-nowrap"
                   >
-                    Aim: {snapshot.placementFaceMode === 'ball' ? 'Ball' : 'Goal'}
+                    <Eye className="h-3.5 w-3.5 text-sky-400" />
+                    <span>Cam: {CAM_LABELS[activeCam]}</span>
                   </button>
-                )}
 
-                {isFullMatch && fullMatch && fullMatchControlTeamObj && (
-                  <div
-                    className="flex items-center rounded-lg border border-white/10 bg-[#0F1115] p-0.5"
-                    title="Off-ball team movement stance (Auto switches by possession, or lock Attack / Defend)"
-                  >
-                    {(['auto', 'attack', 'defend'] as FullMatchTacticalMode[]).map(
-                      (modeOpt) => {
-                        const active =
-                          fullMatchControlTeamObj.tacticalMode === modeOpt;
-                        const label =
-                          modeOpt === 'auto'
-                            ? `Auto (${fullMatchControlTeamObj.resolvedStance === 'attack' ? 'ATK' : 'DEF'})`
-                            : modeOpt === 'attack'
-                            ? 'Attack'
-                            : 'Defend';
-                        return (
-                          <button
-                            key={modeOpt}
-                            type="button"
-                            onClick={() =>
-                              controller?.setFullMatchTactics(
-                                fullMatchControlTeam,
-                                modeOpt
-                              )
-                            }
-                            className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                              active
-                                ? modeOpt === 'attack'
-                                  ? 'bg-emerald-600 text-white'
-                                  : modeOpt === 'defend'
-                                  ? 'bg-amber-500 text-slate-950'
-                                  : 'bg-indigo-600 text-white'
-                                : 'text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        );
+                  {!isFullMatch && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        controller?.setPlacementFaceMode(
+                          snapshot.placementFaceMode === 'ball' ? 'goal' : 'ball'
+                        )
                       }
-                    )}
-                  </div>
-                )}
+                      title="Chọn hướng mặt thẻ khi đặt xuống sân"
+                      className={`min-h-[36px] rounded-xl border px-2.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                        snapshot.placementFaceMode === 'goal'
+                          ? 'border-amber-400/45 bg-amber-500/20 text-amber-200'
+                          : 'border-white/12 bg-[#070B12] text-slate-200 hover:border-white/25'
+                      }`}
+                    >
+                      Ngắm: {snapshot.placementFaceMode === 'ball' ? 'Bóng' : 'Khung thành'}
+                    </button>
+                  )}
 
-                {/* Shot Technique Selector */}
-                <div
-                  className="flex items-center rounded-lg border border-white/10 bg-[#0F1115] p-0.5"
-                  title="Select Shot Technique (Standard / Topspin Dip / Knuckleball)"
-                >
-                  {TECHNIQUE_OPTIONS.map((tech) => {
-                    const active = snapshot.shotTechnique === tech.id;
-                    return (
-                      <button
-                        key={tech.id}
-                        type="button"
-                        disabled={
-                          isCpuTurn ||
-                          snapshot.state === 'SIMULATING' ||
-                          snapshot.state === 'GOAL'
+                  {isFullMatch && fullMatch && fullMatchControlTeamObj && (
+                    <div
+                      className="flex items-center rounded-xl border border-white/12 bg-[#070B12] p-0.5"
+                      title="Chiến thuật chạy chỗ không bóng (Auto / Tấn công / Phòng thủ)"
+                    >
+                      {(['auto', 'attack', 'defend'] as FullMatchTacticalMode[]).map(
+                        (modeOpt) => {
+                          const active =
+                            fullMatchControlTeamObj.tacticalMode === modeOpt;
+                          const label =
+                            modeOpt === 'auto'
+                              ? `Auto (${fullMatchControlTeamObj.resolvedStance === 'attack' ? 'ATK' : 'DEF'})`
+                              : modeOpt === 'attack'
+                              ? 'Attack'
+                              : 'Defend';
+                          return (
+                            <button
+                              key={modeOpt}
+                              type="button"
+                              onClick={() =>
+                                controller?.setFullMatchTactics(
+                                  fullMatchControlTeam,
+                                  modeOpt
+                                )
+                              }
+                              className={`min-h-[32px] rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                active
+                                  ? modeOpt === 'attack'
+                                    ? 'bg-emerald-600 text-white'
+                                    : modeOpt === 'defend'
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : 'bg-sky-600 text-white'
+                                  : 'text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
                         }
-                        onClick={() => controller?.setShotTechnique(tech.id)}
-                        title={tech.hint}
-                        className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-45 ${
-                          active
-                            ? tech.id === 'topspin'
-                              ? 'bg-emerald-600 text-white'
-                              : tech.id === 'knuckle'
-                              ? 'bg-amber-500 text-slate-950'
-                              : 'bg-blue-600 text-white'
-                            : 'text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        {tech.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {canClearStriker && (
-                  <button
-                    type="button"
-                    onClick={() => controller?.clearStrikerPlacement()}
-                    title="Clear current striker placement"
-                    className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#0F1115] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-red-400/40 hover:text-red-300 cursor-pointer whitespace-nowrap"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Clear</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Group 2: Paper Contact Edge + Card Angle */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div
-                  className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#0F1115] px-2 py-1"
-                  title="Slide striker laterally to hit with Left Edge, Center, or Right Edge"
-                >
-                  <MoveHorizontal className="h-3.5 w-3.5 text-amber-300 shrink-0" />
-                  <span className="text-[11px] text-slate-400">Edge</span>
-                  <button
-                    type="button"
-                    disabled={!canAdjust}
-                    onClick={() => controller?.setStrikerEdgeOffset(-0.46)}
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
-                      snapshot.strikerEdgeOffset < -0.18
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'bg-slate-800 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    L
-                  </button>
-                  <input
-                    type="range"
-                    min={-56}
-                    max={56}
-                    step={2}
-                    disabled={!canAdjust}
-                    value={Math.round(snapshot.strikerEdgeOffset * 100)}
-                    onChange={(e) =>
-                      controller?.setStrikerEdgeOffset(
-                        Number(e.target.value) / 100
-                      )
-                    }
-                    aria-label="Paper card contact edge offset"
-                    className="w-16 accent-amber-400 disabled:opacity-40 cursor-pointer"
-                  />
-                  <button
-                    type="button"
-                    disabled={!canAdjust}
-                    onClick={() => controller?.setStrikerEdgeOffset(0)}
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
-                      Math.abs(snapshot.strikerEdgeOffset) <= 0.18
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-slate-800 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    C
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!canAdjust}
-                    onClick={() => controller?.setStrikerEdgeOffset(0.46)}
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
-                      snapshot.strikerEdgeOffset > 0.18
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'bg-slate-800 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    R
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#0F1115] px-2 py-1">
-                  <Compass className="h-3.5 w-3.5 text-blue-400 shrink-0" />
-                  <button
-                    type="button"
-                    disabled={!canAdjust}
-                    onClick={() =>
-                      controller?.setStrikerAngleDeg(
-                        fullMatchBaseDeg +
-                          Math.max(-85, displayAngleDeg - 4)
-                      )
-                    }
-                    className="rounded px-1 py-0.5 text-[11px] font-mono text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-                  >
-                    -4°
-                  </button>
-                  <input
-                    type="range"
-                    min={-85}
-                    max={85}
-                    step={1}
-                    disabled={!canAdjust}
-                    value={Math.max(-85, Math.min(85, displayAngleDeg))}
-                    onChange={(e) =>
-                      controller?.setStrikerAngleDeg(
-                        fullMatchBaseDeg + Number(e.target.value)
-                      )
-                    }
-                    aria-label="Striker card angle"
-                    className="w-20 accent-blue-500 disabled:opacity-40 cursor-pointer"
-                  />
-                  <button
-                    type="button"
-                    disabled={!canAdjust}
-                    onClick={() =>
-                      controller?.setStrikerAngleDeg(
-                        fullMatchBaseDeg +
-                          Math.min(85, displayAngleDeg + 4)
-                      )
-                    }
-                    className="rounded px-1 py-0.5 text-[11px] font-mono text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-                  >
-                    +4°
-                  </button>
-                  <span className="w-8 text-right font-mono text-[11px] tabular-nums text-slate-200">
-                    {displayAngleDeg}°
-                  </span>
-                  <button
-                    type="button"
-                    disabled={!canAdjust}
-                    onClick={() => controller?.aimStrikerAtBall()}
-                    title="Center angle toward ball"
-                    className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-40 cursor-pointer"
-                  >
-                    <Crosshair className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Group 3: Loft + Power + Shoot + Full Match Pause */}
-              <div className="flex flex-1 min-w-[235px] items-center justify-end gap-2.5">
-                <div className="flex flex-col items-end text-[11px] leading-tight whitespace-nowrap shrink-0">
-                  <span className="text-slate-400">Loft</span>
-                  <span
-                    className={`font-mono font-semibold tabular-nums ${
-                      loftPct === 0
-                        ? 'text-slate-300'
-                        : loftPct <= 55
-                        ? 'text-sky-300'
-                        : 'text-amber-300'
-                    }`}
-                  >
-                    {loftLabel} · {loftPct}%
-                  </span>
-                </div>
-
-                <div className="flex flex-col flex-1 max-w-[140px]">
-                  <div className="flex items-center justify-between text-[11px] text-slate-300">
-                    <span>{isPractice ? 'Preview' : 'Power'}</span>
-                    <span className="font-mono font-bold tabular-nums text-amber-300">
-                      {powerPct}%
-                    </span>
-                  </div>
-                  {isPractice && canAdjust ? (
-                    <input
-                      type="range"
-                      min={10}
-                      max={100}
-                      step={1}
-                      value={powerPct}
-                      onChange={(e) =>
-                        controller?.setPreviewPower(Number(e.target.value) / 100)
-                      }
-                      aria-label="Preview shot power"
-                      className="mt-1 w-full accent-emerald-400 cursor-pointer"
-                    />
-                  ) : (
-                    <div className="relative mt-1.5 h-2.5 w-full overflow-hidden rounded-xs border border-white/10 bg-[#0A0C10]">
-                      <div
-                        className="h-full transition-all duration-75"
-                        style={{
-                          width: `${powerPct}%`,
-                          backgroundColor:
-                            powerPct > 82
-                              ? '#EF4444'
-                              : powerPct > 45
-                              ? '#F59E0B'
-                              : '#3B82F6',
-                        }}
-                      />
-                      <span className="pointer-events-none absolute inset-y-0 left-1/4 w-px bg-white/20" />
-                      <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-white/20" />
-                      <span className="pointer-events-none absolute inset-y-0 left-3/4 w-px bg-white/20" />
+                      )}
                     </div>
                   )}
+
+                  {/* Shot Technique Selector */}
+                  <div
+                    className="flex items-center rounded-xl border border-white/12 bg-[#070B12] p-0.5"
+                    title="Kỹ thuật sút (Thường / Topspin Dip / Knuckleball)"
+                  >
+                    {TECHNIQUE_OPTIONS.map((tech) => {
+                      const active = snapshot.shotTechnique === tech.id;
+                      return (
+                        <button
+                          key={tech.id}
+                          type="button"
+                          disabled={
+                            isCpuTurn ||
+                            snapshot.state === 'SIMULATING' ||
+                            snapshot.state === 'GOAL'
+                          }
+                          onClick={() => controller?.setShotTechnique(tech.id)}
+                          title={tech.hint}
+                          className={`min-h-[32px] rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-45 ${
+                            active
+                              ? tech.id === 'topspin'
+                                ? 'bg-emerald-600 text-white'
+                                : tech.id === 'knuckle'
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-sky-600 text-white'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {tech.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {canClearStriker && (
+                    <button
+                      type="button"
+                      onClick={() => controller?.clearStrikerPlacement()}
+                      title="Xóa vị trí đặt thẻ hiện tại"
+                      className="flex min-h-[36px] items-center gap-1 rounded-xl border border-white/12 bg-[#070B12] px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-rose-400/40 hover:text-rose-300 cursor-pointer whitespace-nowrap"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Gỡ thẻ</span>
+                    </button>
+                  )}
+
+                  {/* Paper Contact Edge */}
+                  <div
+                    className="flex min-h-[36px] items-center gap-1 rounded-xl border border-white/12 bg-[#070B12] px-2 py-1"
+                    title="Chỉnh mép tiếp xúc của thẻ giấy (Trái / Giữa / Phải)"
+                  >
+                    <MoveHorizontal className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                    <span className="text-[11px] text-slate-400">Cạnh</span>
+                    <button
+                      type="button"
+                      disabled={!canAdjust}
+                      onClick={() => controller?.setStrikerEdgeOffset(-0.46)}
+                      className={`rounded-md px-2 py-1 text-[10px] font-extrabold cursor-pointer disabled:opacity-40 ${
+                        snapshot.strikerEdgeOffset < -0.18
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      L
+                    </button>
+                    <input
+                      type="range"
+                      min={-56}
+                      max={56}
+                      step={2}
+                      disabled={!canAdjust}
+                      value={Math.round(snapshot.strikerEdgeOffset * 100)}
+                      onChange={(e) =>
+                        controller?.setStrikerEdgeOffset(
+                          Number(e.target.value) / 100
+                        )
+                      }
+                      aria-label="Điểm chạm cạnh thẻ giấy"
+                      className="w-16 accent-amber-400 disabled:opacity-40 cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      disabled={!canAdjust}
+                      onClick={() => controller?.setStrikerEdgeOffset(0)}
+                      className={`rounded-md px-2 py-1 text-[10px] font-extrabold cursor-pointer disabled:opacity-40 ${
+                        Math.abs(snapshot.strikerEdgeOffset) <= 0.18
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      C
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canAdjust}
+                      onClick={() => controller?.setStrikerEdgeOffset(0.46)}
+                      className={`rounded-md px-2 py-1 text-[10px] font-extrabold cursor-pointer disabled:opacity-40 ${
+                        snapshot.strikerEdgeOffset > 0.18
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      R
+                    </button>
+                  </div>
+
+                  {/* Card Angle */}
+                  <div className="flex min-h-[36px] items-center gap-1 rounded-xl border border-white/12 bg-[#070B12] px-2 py-1">
+                    <Compass className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                    <button
+                      type="button"
+                      disabled={!canAdjust}
+                      onClick={() =>
+                        controller?.setStrikerAngleDeg(
+                          fullMatchBaseDeg +
+                            Math.max(-85, displayAngleDeg - 4)
+                        )
+                      }
+                      className="rounded px-1.5 py-1 text-[11px] font-mono text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                    >
+                      -4°
+                    </button>
+                    <input
+                      type="range"
+                      min={-85}
+                      max={85}
+                      step={1}
+                      disabled={!canAdjust}
+                      value={Math.max(-85, Math.min(85, displayAngleDeg))}
+                      onChange={(e) =>
+                        controller?.setStrikerAngleDeg(
+                          fullMatchBaseDeg + Number(e.target.value)
+                        )
+                      }
+                      aria-label="Góc thẻ tiền đạo"
+                      className="w-20 accent-sky-400 disabled:opacity-40 cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      disabled={!canAdjust}
+                      onClick={() =>
+                        controller?.setStrikerAngleDeg(
+                          fullMatchBaseDeg +
+                            Math.min(85, displayAngleDeg + 4)
+                        )
+                      }
+                      className="rounded px-1.5 py-1 text-[11px] font-mono text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                    >
+                      +4°
+                    </button>
+                    <span className="w-8 text-right font-mono text-[11px] tabular-nums text-slate-200">
+                      {displayAngleDeg}°
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!canAdjust}
+                      onClick={() => controller?.aimStrikerAtBall()}
+                      title="Xoay thẳng mặt thẻ về tâm bóng"
+                      className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-40 cursor-pointer"
+                    >
+                      <Crosshair className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
-                {isFullMatch && fullMatch && fullMatchControlTeamObj && (
+                {/* Group 3 (Always Visible Primary Action Strip): Mobile Tuning Toggle + Loft + Power + Pause + Shoot */}
+                <div className="flex flex-1 min-w-[240px] items-center justify-between sm:justify-end gap-2">
                   <button
                     type="button"
-                    disabled={
-                      fullMatch.phase !== 'AIMING' ||
-                      fullMatchControlTeamObj.pausesLeft <= 0 ||
-                      isCpuTurn
-                    }
-                    onClick={() => {
-                      setSelectedSubStarterId(null);
-                      controller?.pauseFullMatch(fullMatchControlTeam);
-                    }}
-                    title="Call tactical pause to switch formation or substitute bench players (max 5 per team)"
-                    className="flex items-center gap-1 rounded-lg border border-white/12 bg-[#0F1115] px-2.5 py-2 text-xs font-semibold text-slate-200 hover:border-amber-400/40 hover:text-amber-200 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Pause className="h-3.5 w-3.5 text-amber-400" />
-                    <span>Pause ({fullMatchControlTeamObj.pausesLeft})</span>
-                  </button>
-                )}
-
-                {isCpuTurn ? (
-                  <div className="rounded-lg border border-amber-400/30 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-300 whitespace-nowrap">
-                    CPU Turn...
-                  </div>
-                ) : !snapshot.hasPlacedStriker ? (
-                  <button
-                    type="button"
-                    onClick={() => controller?.autoPlaceBehindBall()}
-                    className="rounded-lg bg-slate-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-600 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Place Striker
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={
-                      !canAdjust ||
-                      (snapshot.state !== 'AIMING' &&
-                        snapshot.state !== 'CHARGING')
-                    }
-                    onPointerDown={handleShootDown}
-                    onPointerUp={handleShootUp}
-                    onPointerLeave={handleShootUp}
-                    onPointerCancel={handleShootUp}
-                    className={`rounded-lg px-4 py-2 text-xs font-bold tracking-wide text-white transition-colors whitespace-nowrap shrink-0 select-none touch-none cursor-pointer disabled:opacity-45 ${
-                      snapshot.state === 'CHARGING'
-                        ? 'bg-amber-600'
-                        : 'bg-[#2563EB] hover:bg-[#1D4ED8]'
+                    onClick={() => setMobileControlsExpanded((v) => !v)}
+                    className={`sm:hidden flex min-h-[42px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold cursor-pointer shrink-0 ${
+                      mobileControlsExpanded
+                        ? 'border-sky-400 bg-sky-600/25 text-sky-200'
+                        : 'border-white/12 bg-[#070B12] text-slate-200'
                     }`}
                   >
-                    {snapshot.state === 'CHARGING'
-                      ? 'Release!'
-                      : 'Hold to Shoot'}
+                    <Sliders className="h-3.5 w-3.5 text-sky-400" />
+                    <span>{mobileControlsExpanded ? 'Gọn' : 'Chỉnh'}</span>
                   </button>
-                )}
+
+                  <div className="hidden xs:flex sm:flex flex-col items-end text-[11px] leading-tight whitespace-nowrap shrink-0">
+                    <span className="text-slate-400">Độ bổng</span>
+                    <span
+                      className={`font-mono font-bold tabular-nums ${
+                        loftPct === 0
+                          ? 'text-slate-300'
+                          : loftPct <= 55
+                          ? 'text-sky-300'
+                          : 'text-amber-300'
+                      }`}
+                    >
+                      {loftLabel} · {loftPct}%
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col flex-1 max-w-[140px]">
+                    <div className="flex items-center justify-between text-[11px] text-slate-300">
+                      <span>{isPractice ? 'Lực thử' : 'Lực sút'}</span>
+                      <span className="font-mono font-extrabold tabular-nums text-amber-300">
+                        {powerPct}%
+                      </span>
+                    </div>
+                    {isPractice && canAdjust ? (
+                      <input
+                        type="range"
+                        min={10}
+                        max={100}
+                        step={1}
+                        value={powerPct}
+                        onChange={(e) =>
+                          controller?.setPreviewPower(Number(e.target.value) / 100)
+                        }
+                        aria-label="Lực sút xem trước"
+                        className="mt-1 w-full accent-emerald-400 cursor-pointer"
+                      />
+                    ) : (
+                      <div className="relative mt-1.5 h-2.5 w-full overflow-hidden rounded-sm border border-white/12 bg-[#070B12]">
+                        <div
+                          className="h-full transition-all duration-75"
+                          style={{
+                            width: `${powerPct}%`,
+                            backgroundColor:
+                              powerPct > 82
+                                ? '#EF4444'
+                                : powerPct > 45
+                                ? '#F59E0B'
+                                : '#0EA5E9',
+                          }}
+                        />
+                        <span className="pointer-events-none absolute inset-y-0 left-1/4 w-px bg-white/20" />
+                        <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-white/20" />
+                        <span className="pointer-events-none absolute inset-y-0 left-3/4 w-px bg-white/20" />
+                      </div>
+                    )}
+                  </div>
+
+                  {isFullMatch && fullMatch && fullMatchControlTeamObj && (
+                    <button
+                      type="button"
+                      disabled={
+                        fullMatch.phase !== 'AIMING' ||
+                        fullMatchControlTeamObj.pausesLeft <= 0 ||
+                        isCpuTurn
+                      }
+                      onClick={() => {
+                        setSelectedSubStarterId(null);
+                        controller?.pauseFullMatch(fullMatchControlTeam);
+                      }}
+                      title="Tạm dừng đổi sơ đồ hoặc thay cầu thủ dự bị (tối đa 5 lần/đội)"
+                      className="flex min-h-[42px] items-center gap-1 rounded-xl border border-white/15 bg-[#070B12] px-2.5 py-2 text-xs font-bold text-slate-200 hover:border-amber-400/45 hover:text-amber-200 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Pause className="h-3.5 w-3.5 text-amber-400" />
+                      <span>({fullMatchControlTeamObj.pausesLeft})</span>
+                    </button>
+                  )}
+
+                  {isCpuTurn ? (
+                    <div className="flex min-h-[42px] items-center rounded-xl border border-amber-400/35 bg-amber-500/15 px-3.5 py-2 text-xs font-bold text-amber-300 whitespace-nowrap">
+                      Lượt CPU...
+                    </div>
+                  ) : !snapshot.hasPlacedStriker ? (
+                    <button
+                      type="button"
+                      onClick={() => controller?.autoPlaceBehindBall()}
+                      className="min-h-[42px] rounded-xl bg-slate-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-600 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Đặt cầu thủ
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={
+                        !canAdjust ||
+                        (snapshot.state !== 'AIMING' &&
+                          snapshot.state !== 'CHARGING')
+                      }
+                      onPointerDown={handleShootDown}
+                      onPointerUp={handleShootUp}
+                      onPointerLeave={handleShootUp}
+                      onPointerCancel={handleShootUp}
+                      className={`min-h-[42px] rounded-xl px-4 py-2 text-xs font-extrabold tracking-wide text-white transition-colors whitespace-nowrap shrink-0 select-none touch-none cursor-pointer disabled:opacity-45 shadow-lg ${
+                        snapshot.state === 'CHARGING'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-sky-600 hover:bg-sky-500'
+                      }`}
+                    >
+                      {snapshot.state === 'CHARGING'
+                        ? 'Thả để Sút!'
+                        : 'Giữ để Sút'}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -1848,14 +2104,14 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {/* Level Complete / Daily Challenge Complete Modal */}
       {snapshot.state === 'LEVEL_COMPLETE' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-white/15 bg-[#16191F] p-6 text-center shadow-2xl">
-            <p className="text-xs font-medium text-emerald-400">
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04060A]/75 p-4 backdrop-blur-xs">
+          <div className="animate-modal-in w-full max-w-sm rounded-2xl broadcast-glass p-6 text-center">
+            <p className="text-xs font-bold uppercase tracking-wider text-emerald-400">
               {isDaily
                 ? `Daily Challenge Cleared · ${snapshot.dailyDateKey}`
                 : currentLevel.isCustom
-                ? 'Custom Map Cleared'
-                : `Level ${currentLevel.id} Complete`}
+                ? 'Hoàn thành Map Tự Tạo'
+                : `Hoàn thành Stage #${currentLevel.id}`}
             </p>
             <h2 className="mt-1 font-display text-3xl font-extrabold tracking-wide text-white">
               {currentLevel.title}
@@ -2009,13 +2265,13 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {/* Level Failed Modal */}
       {snapshot.state === 'FAILED' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-white/15 bg-[#16191F] p-6 text-center shadow-2xl">
-            <p className="text-xs font-medium text-red-400">
-              Out of Repositions
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04060A]/75 p-4 backdrop-blur-xs">
+          <div className="animate-modal-in w-full max-w-sm rounded-2xl broadcast-glass p-6 text-center">
+            <p className="text-xs font-bold uppercase tracking-wider text-rose-400">
+              Hết lượt đặt thẻ
             </p>
             <h2 className="mt-1 font-display text-3xl font-extrabold tracking-wide text-white">
-              Shot Missed
+              Cú Sút Chưa Vào
             </h2>
             <p className="mt-2 text-sm text-slate-300">
               {snapshot.outcomeReason || 'Try a different placement or spin angle.'}
@@ -2164,69 +2420,58 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {/* Shootout Match Setup Modal */}
       {showShootoutPicker && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-white/15 bg-[#16191F] p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-2xl font-bold tracking-wide text-white">
-                Penalty Shootout
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowShootoutPicker(false)}
-                className="rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="mt-1 text-xs text-slate-400">
-              5 kicks each + Sudden Death. Place your striker and pull back on
-              the card to beat the keeper!
-            </p>
+        <BroadcastModal
+          title="Penalty Shootout"
+          subtitle="5 lượt sút mỗi đội + Sudden Death"
+          icon={<Trophy className="h-5 w-5 text-amber-400" />}
+          accentHex="#F59E0B"
+          maxWidthClass="max-w-sm"
+          zIndexClass="z-30"
+          onClose={() => setShowShootoutPicker(false)}
+        >
+          <div className="space-y-3 p-5">
+            <button
+              type="button"
+              onClick={() => handleStartShootout('cpu')}
+              className="flex min-h-[64px] w-full items-center justify-between rounded-xl border border-sky-500/40 bg-sky-500/14 p-3.5 text-left transition-colors hover:bg-sky-500/24 cursor-pointer"
+            >
+              <div>
+                <p className="text-sm font-bold text-white">1P vs CPU</p>
+                <p className="text-[11px] text-slate-300">
+                  Luân phiên sút &amp; chỉnh thủ môn đấu với AI
+                </p>
+              </div>
+              <Trophy className="h-5 w-5 text-amber-400 shrink-0" />
+            </button>
 
-            <div className="mt-4 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => handleStartShootout('cpu')}
-                className="flex w-full items-center justify-between rounded-xl border border-blue-500/35 bg-blue-500/15 p-3.5 text-left hover:bg-blue-500/25 cursor-pointer"
-              >
-                <div>
-                  <p className="text-sm font-bold text-white">VS CPU</p>
-                  <p className="text-[11px] text-slate-300">
-                    Take turns shooting &amp; positioning your keeper against AI
-                  </p>
-                </div>
-                <Trophy className="h-5 w-5 text-amber-400 shrink-0" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleStartShootout('p2')}
-                className="flex w-full items-center justify-between rounded-xl border border-amber-500/35 bg-amber-500/15 p-3.5 text-left hover:bg-amber-500/25 cursor-pointer"
-              >
-                <div>
-                  <p className="text-sm font-bold text-white">
-                    2P Pass &amp; Play
-                  </p>
-                  <p className="text-[11px] text-slate-300">
-                    One player places the Keeper, then passes to the Striker
-                  </p>
-                </div>
-                <Users className="h-5 w-5 text-amber-300 shrink-0" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => handleStartShootout('p2')}
+              className="flex min-h-[64px] w-full items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/14 p-3.5 text-left transition-colors hover:bg-amber-500/24 cursor-pointer"
+            >
+              <div>
+                <p className="text-sm font-bold text-white">
+                  2P Cùng Máy (Pass &amp; Play)
+                </p>
+                <p className="text-[11px] text-slate-300">
+                  Một người đặt Thủ môn, người kia kéo thẻ dứt điểm
+                </p>
+              </div>
+              <Users className="h-5 w-5 text-amber-300 shrink-0" />
+            </button>
           </div>
-        </div>
+        </BroadcastModal>
       )}
 
       {/* Shootout Match Winner Modal */}
       {isShootout && shootout?.phase === 'MATCH_OVER' && shootout.winner && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-white/15 bg-[#16191F] p-6 text-center shadow-2xl">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/20 text-amber-400">
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04060A]/75 p-4 backdrop-blur-xs">
+          <div className="animate-modal-in w-full max-w-sm rounded-2xl broadcast-glass p-6 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
               <Trophy className="h-6 w-6" />
             </div>
-            <p className="mt-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
-              Shootout Complete
+            <p className="mt-2 text-xs font-bold uppercase tracking-wider text-amber-300">
+              Kết Quả Luân Lưu
             </p>
             <h2 className="mt-1 font-display text-3xl font-extrabold tracking-wide text-white">
               {shootout.winner === 'p1'
@@ -2281,8 +2526,8 @@ export const UIManager: React.FC<UIManagerProps> = ({
         (cup.phase === 'ROUND_WIN' ||
           cup.phase === 'ROUND_LOSS' ||
           cup.phase === 'CHAMPION') && (
-          <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-            <div className="w-full max-w-md rounded-xl border border-white/15 bg-[#16191F] p-6 text-center shadow-2xl">
+          <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04060A]/75 p-4 backdrop-blur-xs">
+            <div className="animate-modal-in w-full max-w-md rounded-2xl broadcast-glass p-6 text-center">
               <div
                 className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full ${
                   cup.phase === 'ROUND_LOSS'
@@ -2411,58 +2656,47 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {/* 6v6 Full Match Setup Modal */}
       {showFullMatchPicker && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-white/15 bg-[#16191F] p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-2xl font-bold tracking-wide text-white">
-                6v6 Full Match
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowFullMatchPicker(false)}
-                className="rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="mt-1 text-xs text-slate-400">
-              Two 3-minute halves, 15s shot clock, closest player kicks next,
-              and 5 tactical pauses per team. Ties go to Penalty Shootout.
-            </p>
+        <BroadcastModal
+          title="6v6 Full Match"
+          subtitle="2 hiệp × 3 phút · Shot Clock 15s · Hòa đá Luân lưu"
+          icon={<Users className="h-5 w-5 text-sky-400" />}
+          accentHex="#0EA5E9"
+          maxWidthClass="max-w-sm"
+          zIndexClass="z-30"
+          onClose={() => setShowFullMatchPicker(false)}
+        >
+          <div className="space-y-3 p-5">
+            <button
+              type="button"
+              onClick={() => handleStartFullMatch('cpu')}
+              className="flex min-h-[64px] w-full items-center justify-between rounded-xl border border-sky-500/40 bg-sky-500/14 p-3.5 text-left transition-colors hover:bg-sky-500/24 cursor-pointer"
+            >
+              <div>
+                <p className="text-sm font-bold text-white">1P vs CPU</p>
+                <p className="text-[11px] text-slate-300">
+                  Dẫn dắt Blue XI (6v6) đối đầu Crimson CPU
+                </p>
+              </div>
+              <Trophy className="h-5 w-5 text-amber-400 shrink-0" />
+            </button>
 
-            <div className="mt-4 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => handleStartFullMatch('cpu')}
-                className="flex w-full items-center justify-between rounded-xl border border-blue-500/35 bg-blue-500/15 p-3.5 text-left hover:bg-blue-500/25 cursor-pointer"
-              >
-                <div>
-                  <p className="text-sm font-bold text-white">1P vs CPU</p>
-                  <p className="text-[11px] text-slate-300">
-                    Lead Blue XI (6v6) against Crimson CPU with tactical AI
-                  </p>
-                </div>
-                <Trophy className="h-5 w-5 text-amber-400 shrink-0" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleStartFullMatch('p2')}
-                className="flex w-full items-center justify-between rounded-xl border border-indigo-400/35 bg-indigo-500/15 p-3.5 text-left hover:bg-indigo-500/25 cursor-pointer"
-              >
-                <div>
-                  <p className="text-sm font-bold text-white">
-                    2P Pass &amp; Play
-                  </p>
-                  <p className="text-[11px] text-slate-300">
-                    Take turns kicking from wherever the ball stops or rebounds
-                  </p>
-                </div>
-                <Users className="h-5 w-5 text-indigo-300 shrink-0" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => handleStartFullMatch('p2')}
+              className="flex min-h-[64px] w-full items-center justify-between rounded-xl border border-indigo-400/40 bg-indigo-500/14 p-3.5 text-left transition-colors hover:bg-indigo-500/24 cursor-pointer"
+            >
+              <div>
+                <p className="text-sm font-bold text-white">
+                  2P Cùng Máy (Pass &amp; Play)
+                </p>
+                <p className="text-[11px] text-slate-300">
+                  Cầu thủ gần bóng nhất tiếp tục sút từ điểm bóng dừng
+                </p>
+              </div>
+              <Users className="h-5 w-5 text-indigo-300 shrink-0" />
+            </button>
           </div>
-        </div>
+        </BroadcastModal>
       )}
 
       {/* 6v6 Full Match Tactical Pause Modal (Formations & Substitutions) */}
@@ -2471,24 +2705,24 @@ export const UIManager: React.FC<UIManagerProps> = ({
         fullMatch.phase === 'PAUSED' &&
         fullMatch.pausedByTeam &&
         fullMatchPausedTeamObj && (
-          <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-            <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-y-auto rounded-xl border border-white/15 bg-[#16191F] p-5 shadow-2xl">
-              <div className="flex items-center justify-between">
+          <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04060A]/75 p-4 backdrop-blur-xs">
+            <div className="animate-modal-in flex max-h-[88dvh] w-full max-w-xl flex-col overflow-y-auto broadcast-scroll rounded-2xl broadcast-glass p-5 sm:p-6">
+              <div className="flex items-center justify-between gap-3">
                 <div>
-                  <p className="text-xs font-semibold text-amber-300">
-                    Tactical Timeout · {fullMatchPausedTeamObj.pausesLeft} Pauses Left
+                  <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                    Tạm Dừng Chiến Thuật · Còn {fullMatchPausedTeamObj.pausesLeft} lượt
                   </p>
-                  <h2 className="font-display text-2xl font-bold tracking-wide text-white">
-                    {fullMatchPausedTeamObj.name} Tactics &amp; Subs
+                  <h2 className="font-display text-2xl font-extrabold tracking-wide text-white">
+                    {fullMatchPausedTeamObj.name} · Đội hình &amp; Thay người
                   </h2>
                 </div>
                 <button
                   type="button"
                   onClick={() => controller?.resumeFullMatch()}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-bold text-white hover:bg-[#1D4ED8] cursor-pointer"
+                  className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-sky-500 cursor-pointer whitespace-nowrap"
                 >
                   <Play className="h-3.5 w-3.5" />
-                  <span>Resume Match</span>
+                  <span>Tiếp tục trận</span>
                 </button>
               </div>
 
@@ -2611,19 +2845,19 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {/* 6v6 Halftime Modal */}
       {isFullMatch && fullMatch && fullMatch.phase === 'HALFTIME' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-white/15 bg-[#16191F] p-6 text-center shadow-2xl">
-            <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-              End of 1st Half
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04060A]/75 p-4 backdrop-blur-xs">
+          <div className="animate-modal-in w-full max-w-sm rounded-2xl broadcast-glass p-6 text-center">
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
+              Hết Hiệp 1
             </p>
             <h2 className="mt-1 font-display text-3xl font-extrabold tracking-wide text-white">
-              Halftime Break
+              Nghỉ Giữa Hiệp
             </h2>
-            <div className="mt-4 flex items-center justify-center gap-4 rounded-lg bg-[#0F1115] py-3 font-mono text-2xl font-extrabold text-white tabular-nums">
+            <div className="mt-4 flex items-center justify-center gap-4 rounded-xl border border-white/10 bg-[#070B12] py-3 font-mono text-2xl font-extrabold text-white tabular-nums">
               <span className="text-sm font-sans text-slate-300">
                 {fullMatch.team1.name}
               </span>
-              <span className="text-blue-400">{fullMatch.team1.score}</span>
+              <span className="text-sky-400">{fullMatch.team1.score}</span>
               <span className="text-slate-500">-</span>
               <span className="text-amber-400">{fullMatch.team2.score}</span>
               <span className="text-sm font-sans text-slate-300">
@@ -2631,14 +2865,14 @@ export const UIManager: React.FC<UIManagerProps> = ({
               </span>
             </div>
             <p className="mt-3 text-xs text-slate-400">
-              {fullMatch.team2.name} takes 2nd Half kickoff from center circle.
+              {fullMatch.team2.name} giao bóng mở đầu Hiệp 2 tại vòng tròn giữa sân.
             </p>
             <button
               type="button"
               onClick={() => controller?.startFullMatchSecondHalf()}
-              className="mt-5 w-full rounded-lg bg-[#2563EB] py-2.5 text-xs font-bold text-white hover:bg-[#1D4ED8] cursor-pointer"
+              className="mt-5 min-h-[44px] w-full rounded-xl bg-sky-600 py-2.5 text-xs font-extrabold text-white hover:bg-sky-500 cursor-pointer"
             >
-              Start 2nd Half (03:00)
+              Bắt Đầu Hiệp 2 (03:00)
             </button>
           </div>
         </div>
@@ -2646,24 +2880,24 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {/* 6v6 Full-Time Result & Penalty Shootout Tiebreaker Modal */}
       {isFullMatch && fullMatch && fullMatch.phase === 'MATCH_OVER' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-white/15 bg-[#16191F] p-6 text-center shadow-2xl">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/20 text-amber-400">
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04060A]/75 p-4 backdrop-blur-xs">
+          <div className="animate-modal-in w-full max-w-sm rounded-2xl broadcast-glass p-6 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
               <Trophy className="h-6 w-6" />
             </div>
-            <p className="mt-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
-              Full-Time · 6v6 Match
+            <p className="mt-2 text-xs font-bold uppercase tracking-wider text-amber-300">
+              Chung Cuộc · 6v6 Full Match
             </p>
             <h2 className="mt-1 font-display text-3xl font-extrabold tracking-wide text-white">
               {fullMatch.winner === 'p1'
-                ? `${fullMatch.team1.name} Wins!`
+                ? `${fullMatch.team1.name} Thắng!`
                 : fullMatch.winner === 'p2'
-                ? `${fullMatch.team2.name} Wins!`
-                : 'Draw After 2 Halves!'}
+                ? `${fullMatch.team2.name} Thắng!`
+                : 'Hòa Sau 2 Hiệp!'}
             </h2>
 
-            <div className="mt-4 flex items-center justify-center gap-4 rounded-lg bg-[#0F1115] py-3 font-mono text-2xl font-extrabold text-white tabular-nums">
-              <span className="text-blue-400">{fullMatch.team1.score}</span>
+            <div className="mt-4 flex items-center justify-center gap-4 rounded-xl border border-white/10 bg-[#070B12] py-3 font-mono text-2xl font-extrabold text-white tabular-nums">
+              <span className="text-sky-400">{fullMatch.team1.score}</span>
               <span className="text-slate-500">-</span>
               <span className="text-amber-400">{fullMatch.team2.score}</span>
             </div>
@@ -2673,9 +2907,9 @@ export const UIManager: React.FC<UIManagerProps> = ({
                 <button
                   type="button"
                   onClick={() => controller?.startTiebreakerShootoutFromFullMatch()}
-                  className="w-full rounded-lg bg-amber-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                  className="min-h-[44px] w-full rounded-xl bg-amber-500 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
                 >
-                  Decide by Penalty Shootout
+                  Đá Luân Lưu Phân Định
                 </button>
               )}
 
@@ -2683,14 +2917,14 @@ export const UIManager: React.FC<UIManagerProps> = ({
                 <button
                   type="button"
                   onClick={() => controller?.startFullMatch(fullMatch.opponent)}
-                  className="flex-1 rounded-lg bg-[#2563EB] py-2.5 text-xs font-semibold text-white hover:bg-[#1D4ED8] cursor-pointer"
+                  className="min-h-[42px] flex-1 rounded-xl bg-sky-600 py-2.5 text-xs font-bold text-white hover:bg-sky-500 cursor-pointer"
                 >
-                  Rematch
+                  Đá lại
                 </button>
                 <button
                   type="button"
                   onClick={() => controller?.setMode('challenge')}
-                  className="flex-1 rounded-lg border border-white/15 bg-[#0F1115] py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  className="min-h-[42px] flex-1 rounded-xl border border-white/15 bg-[#070B12] py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer"
                 >
                   Campaign
                 </button>
@@ -2702,20 +2936,15 @@ export const UIManager: React.FC<UIManagerProps> = ({
 
       {/* Rules & Controls Modal */}
       {showHelp && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-xl border border-white/15 bg-[#16191F] p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-2xl font-bold tracking-wide text-white">
-                How to Play Paper Strike 3D
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowHelp(false)}
-                className="rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+        <BroadcastModal
+          title="Hướng Dẫn Chơi Paper Strike 3D"
+          subtitle="Điều khiển kéo thả thẻ giấy, xoáy bóng & các chế độ thi đấu"
+          icon={<HelpCircle className="h-5 w-5 text-sky-400" />}
+          maxWidthClass="max-w-md"
+          zIndexClass="z-30"
+          onClose={() => setShowHelp(false)}
+        >
+          <div className="flex-1 overflow-y-auto broadcast-scroll p-5 sm:p-6">
 
             <div className="mt-4 space-y-3 text-xs leading-relaxed text-slate-300">
               <div>
@@ -2770,12 +2999,12 @@ export const UIManager: React.FC<UIManagerProps> = ({
             <button
               type="button"
               onClick={() => setShowHelp(false)}
-              className="mt-6 w-full rounded-lg bg-[#2563EB] py-2.5 text-xs font-semibold text-white hover:bg-[#1D4ED8] cursor-pointer"
+              className="mt-6 min-h-[44px] w-full rounded-xl bg-sky-600 py-2.5 text-xs font-bold text-white hover:bg-sky-500 cursor-pointer"
             >
-              Back to Pitch
+              Quay lại sân đấu
             </button>
           </div>
-        </div>
+        </BroadcastModal>
       )}
 
       {/* Cửa Hàng Trang Bị (Shop) */}
@@ -2788,18 +3017,29 @@ export const UIManager: React.FC<UIManagerProps> = ({
               message: 'Game chưa sẵn sàng.',
             }
           }
-          onOpenGiftBox={() =>
-            controller?.openGiftBox() ?? {
-              ok: false,
-              summary: 'Game chưa sẵn sàng.',
-            }
-          }
+          onOpenGiftBox={handleOpenGiftBoxWithReveal}
           onEquipItem={(kind, itemId) => {
             if (kind === 'player') controller?.selectPlayerVersion(itemId);
             if (kind === 'ball') controller?.selectBallVersion(itemId);
             if (kind === 'pitch') controller?.selectPitchTheme(itemId);
           }}
+          onClaimDailyMission={handleClaimMissionWithReveal}
+          onClaimDailyMilestone={handleClaimMilestoneWithReveal}
+          onClaimCareerQuest={handleClaimCareerQuestWithReveal}
           onClose={() => setShowShop(false)}
+        />
+      )}
+
+      {/* Nhiệm Vụ Hằng Ngày & Chuỗi Săn Thẻ (Lobby Modal) */}
+      {showQuests && (
+        <QuestsModal
+          saveData={saveData}
+          onClaimMission={handleClaimMissionWithReveal}
+          onClaimMilestone={handleClaimMilestoneWithReveal}
+          onClaimQuest={handleClaimCareerQuestWithReveal}
+          onEquipPlayer={(playerId) => controller?.selectPlayerVersion(playerId)}
+          onOpenShop={() => setShowShop(true)}
+          onClose={() => setShowQuests(false)}
         />
       )}
 
@@ -2807,12 +3047,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
       {showCheckIn && (
         <CheckInModal
           saveData={saveData}
-          onClaim={() =>
-            controller?.claimDailyCheckIn() ?? {
-              ok: false,
-              summary: 'Game chưa sẵn sàng.',
-            }
-          }
+          onClaim={handleClaimCheckInWithReveal}
           onClose={() => setShowCheckIn(false)}
         />
       )}
@@ -2821,12 +3056,7 @@ export const UIManager: React.FC<UIManagerProps> = ({
       {showEvents && (
         <EventsModal
           saveData={saveData}
-          onClaimEvent={(eventId) =>
-            controller?.claimEventReward(eventId) ?? {
-              ok: false,
-              summary: 'Game chưa sẵn sàng.',
-            }
-          }
+          onClaimEvent={handleClaimEventWithReveal}
           onClose={() => setShowEvents(false)}
         />
       )}
@@ -2851,8 +3081,26 @@ export const UIManager: React.FC<UIManagerProps> = ({
         <TsubasaSkillOverlay
           snapshot={snapshot}
           preferredPlayerId={tsubasaPreferredPlayerId}
+          muted={saveData.soundMuted}
+          onToggleMute={() => controller?.toggleMute()}
+          onVisualSkillChange={(skillId) =>
+            controller?.setTsubasaVisualSkillEffect(skillId)
+          }
           onOpenLab={() => setShowTsubasaLab(true)}
           onDisable={() => setTsubasaOverlayEnabled(false)}
+        />
+      )}
+
+      {/* Màn hình công bố mở quà & nhận thưởng */}
+      {rewardReveal && (
+        <RewardRevealOverlay
+          reward={rewardReveal}
+          onEquip={(kind, itemId) => {
+            if (kind === 'player') controller?.selectPlayerVersion(itemId);
+            if (kind === 'ball') controller?.selectBallVersion(itemId);
+            if (kind === 'pitch') controller?.selectPitchTheme(itemId);
+          }}
+          onClose={() => setRewardReveal(null)}
         />
       )}
     </>

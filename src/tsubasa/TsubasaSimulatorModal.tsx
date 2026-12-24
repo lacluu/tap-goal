@@ -1,11 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Film, Flame, Play, Radar, RotateCcw, Tv, Users, X } from 'lucide-react';
+import { BookOpen, Film, Flame, Play, Radar, RotateCcw, Tv, Users } from 'lucide-react';
+import {
+  BroadcastModal,
+  BroadcastTabBar,
+  BroadcastTabOption,
+} from '../components/BroadcastPrimitives';
 import { ShotTechnique } from '../types/game';
 import { ALL_TSUBASA_SKILLS, TSUBASA_PLAYERS } from './characters';
 import { getSkillEffectSpec, SET_PIECE_RULES } from './effectsSpec';
+import { drawElementalParticle } from './elementalParticles';
 import { FormationEditor } from './FormationEditor';
 import { SavedFormations, loadSavedFormations, saveFormations } from './formations';
 import { recognizeTsubasaSkill } from './skillRecognizer';
+import { TsubasaAnimeVfxOverlay } from './TsubasaAnimeVfxOverlay';
 import { TsubasaSkillCinematic } from './TsubasaSkillCinematic';
 import {
   SkillRecognitionResult,
@@ -22,6 +29,8 @@ interface TsubasaSimulatorModalProps {
   onStart3DMatch?: (formations?: SavedFormations) => void;
   onClose: () => void;
 }
+
+type TsubasaTab = 'match' | 'simulator' | 'roster' | 'overlay' | 'rules';
 
 const TECHNIQUE_LABELS: Array<{ id: ShotTechnique; label: string }> = [
   { id: 'standard', label: 'Thường' },
@@ -55,7 +64,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
   onStart3DMatch,
   onClose,
 }) => {
-  const [tab, setTab] = useState<'match' | 'simulator' | 'roster' | 'overlay' | 'rules'>('match');
+  const [tab, setTab] = useState<TsubasaTab>('match');
   const [formations, setFormations] = useState<SavedFormations>(() => loadSavedFormations());
   const [editingFormation, setEditingFormation] = useState(false);
   const [telemetry, setTelemetry] = useState<TsubasaShotTelemetry>(INITIAL_TELEMETRY);
@@ -67,9 +76,30 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
     player: TsubasaPlayerDef;
     skill: TsubasaSkillDef;
   } | null>(null);
+  const [previewAuraOverlay, setPreviewAuraOverlay] = useState<{
+    player: TsubasaPlayerDef;
+    skill: TsubasaSkillDef;
+    confidence: number;
+    key: number;
+  } | null>(null);
   const [cinematicMuted, setCinematicMuted] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animFrameRef = useRef<number | null>(null);
+
+  const tabs = useMemo<BroadcastTabOption<TsubasaTab>[]>(
+    () => [
+      { id: 'match', label: 'Trận đấu AI vs AI', icon: <Tv className="h-3.5 w-3.5" /> },
+      { id: 'simulator', label: 'Giả lập & Nhận diện', icon: <Flame className="h-3.5 w-3.5" /> },
+      {
+        id: 'roster',
+        label: `Cầu thủ & Skill (${TSUBASA_PLAYERS.length})`,
+        icon: <Users className="h-3.5 w-3.5" />,
+      },
+      { id: 'rules', label: 'Luật & Effect', icon: <BookOpen className="h-3.5 w-3.5" /> },
+      { id: 'overlay', label: 'Liên kết sân 3D', icon: <Radar className="h-3.5 w-3.5" /> },
+    ],
+    []
+  );
 
   const liveRecognition = useMemo(
     () => recognizeTsubasaSkill(telemetry, preferredPlayerId),
@@ -78,6 +108,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
 
   const selectedPlayer =
     TSUBASA_PLAYERS.find((p) => p.id === selectedRosterId) ?? TSUBASA_PLAYERS[0];
+  const selectedPrimaryAura = selectedPlayer.skills[0]?.auraHex ?? '#38BDF8';
 
   const triggerTestKick = (customTelemetry?: TsubasaShotTelemetry) => {
     const t = customTelemetry ?? telemetry;
@@ -104,6 +135,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
     const h = canvas.height;
     const aura = liveRecognition.topMatch.skill.auraHex;
     const secondary = liveRecognition.topMatch.skill.secondaryHex;
+    const effectSpec = getSkillEffectSpec(liveRecognition.topMatch.skill.id);
 
     let progress = kickAnimTick === 0 ? 1 : 0;
     const startTime = performance.now();
@@ -114,7 +146,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
         progress = Math.min(1, (now - startTime) / duration);
       }
 
-      // Nền sân vận động đêm kiểu anime
       const bg = ctx.createLinearGradient(0, 0, 0, h);
       bg.addColorStop(0, '#0B1220');
       bg.addColorStop(0.55, '#111C31');
@@ -122,7 +153,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, w, h);
 
-      // Các đường kẻ phối cảnh mặt cỏ
       ctx.strokeStyle = 'rgba(255,255,255,0.12)';
       ctx.lineWidth = 1.5;
       const horizonY = h * 0.42;
@@ -135,7 +165,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
       ctx.closePath();
       ctx.fill();
 
-      // Vạch sọc cỏ
       for (let i = 0; i < 6; i++) {
         const y0 = horizonY + ((h - horizonY) * i) / 6;
         const y1 = horizonY + ((h - horizonY) * (i + 1)) / 6;
@@ -145,7 +174,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
         }
       }
 
-      // Khung thành ở xa
       const goalW = 190;
       const goalH = 74;
       const goalX = (w - goalW) / 2;
@@ -154,7 +182,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
       ctx.lineWidth = 3;
       ctx.strokeRect(goalX, goalY, goalW, goalH);
 
-      // Lưới khung thành
       ctx.strokeStyle = 'rgba(248, 250, 252, 0.16)';
       ctx.lineWidth = 1;
       for (let gx = goalX + 18; gx < goalX + goalW; gx += 18) {
@@ -170,7 +197,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
         ctx.stroke();
       }
 
-      // Vòng cấm
       ctx.strokeStyle = 'rgba(255,255,255,0.28)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -181,11 +207,9 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
       ctx.closePath();
       ctx.stroke();
 
-      // Điểm đặt bóng
       const startX = w / 2 - telemetry.edgeOffset * 60;
       const startY = h - 30;
-      const endOffsetX =
-        telemetry.angleDeg * 1.15 - telemetry.spin * 64;
+      const endOffsetX = telemetry.angleDeg * 1.15 - telemetry.spin * 64;
       const targetX = Math.max(
         goalX + 12,
         Math.min(goalX + goalW - 12, w / 2 + endOffsetX * 0.85)
@@ -196,7 +220,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
         12 -
         telemetry.loft * (goalH - 18) * (telemetry.technique === 'topspin' ? 0.65 : 0.9);
 
-      // Tính toán các điểm trên quỹ đạo
       const steps = 48;
       const pts: Array<{ x: number; y: number; r: number }> = [];
       for (let i = 0; i <= steps; i++) {
@@ -218,7 +241,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
         pts.push({ x: px, y: py, r: pr });
       }
 
-      // Vẽ bóng mờ trên mặt cỏ
       ctx.strokeStyle = 'rgba(0,0,0,0.45)';
       ctx.lineWidth = 4;
       ctx.beginPath();
@@ -231,7 +253,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
       });
       ctx.stroke();
 
-      // Đường dự đoán nét đứt
       ctx.save();
       ctx.setLineDash([5, 6]);
       ctx.strokeStyle = 'rgba(255,255,255,0.22)';
@@ -244,7 +265,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // Vệt sáng năng lượng anime
       const visibleCount = Math.max(2, Math.floor(progress * pts.length));
       ctx.save();
       ctx.strokeStyle = aura;
@@ -266,7 +286,28 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // Quả bóng ở đầu quỹ đạo
+      const elapsedSec = now / 1000;
+      for (let i = 1; i < visibleCount; i += 2) {
+        const pt = pts[i];
+        const frac = i / visibleCount;
+        const spread = (1 - frac) * 18;
+        const px = pt.x + Math.sin(i * 2.1 + elapsedSec * 8) * spread;
+        const py = pt.y + Math.cos(i * 1.7 + elapsedSec * 8) * spread * 0.7;
+        drawElementalParticle(
+          ctx,
+          px,
+          py,
+          2.6 + frac * 3.2,
+          elapsedSec * 4 + i,
+          effectSpec.auraParticleStyle,
+          effectSpec.primaryColor,
+          effectSpec.secondaryColor,
+          effectSpec.coreColor,
+          elapsedSec,
+          0.35 + frac * 0.55
+        );
+      }
+
       const head = pts[Math.min(pts.length - 1, visibleCount - 1)];
       const grad = ctx.createRadialGradient(
         head.x - head.r * 0.3,
@@ -284,7 +325,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
       ctx.arc(head.x, head.y, head.r * 1.2, 0, Math.PI * 2);
       ctx.fill();
 
-      // Dấu tâm sút vào gôn
       ctx.strokeStyle = aura;
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -309,116 +349,45 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
   }, [telemetry, liveRecognition, tab, kickAnimTick]);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/72 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-sky-400/25 bg-[#0F141E] shadow-2xl">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-6 py-4">
-          <div>
-            <h2 className="font-display text-2xl font-extrabold italic tracking-wide text-white sm:text-3xl">
-              Phòng Giả Lập Captain Tsubasa
-            </h2>
-            <p className="text-xs text-slate-400">
-              Khu vực tách biệt hoàn toàn khỏi vật lý game gốc · Giả lập cầu thủ &amp; nhận diện chiêu sút
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Đóng phòng giả lập Tsubasa"
-            className="rounded-lg p-2 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        {/* Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-6 py-2.5">
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#0A0E15] p-1">
-            <button
-              type="button"
-              onClick={() => setTab('match')}
-              className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                tab === 'match'
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Tv className="h-3.5 w-3.5" />
-              <span>Trận đấu AI vs AI</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('simulator')}
-              className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                tab === 'simulator'
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Flame className="h-3.5 w-3.5" />
-              <span>Giả lập &amp; Nhận diện</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('roster')}
-              className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                tab === 'roster'
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              <span>Cầu thủ &amp; Skill ({TSUBASA_PLAYERS.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('rules')}
-              className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                tab === 'rules'
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              <span>Luật biên, góc &amp; Effect</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('overlay')}
-              className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                tab === 'overlay'
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Radar className="h-3.5 w-3.5" />
-              <span>Liên kết sân 3D</span>
-            </button>
-          </div>
-
-          <label className="flex items-center gap-2 text-xs text-slate-300">
-            <span>Ưu tiên cầu thủ:</span>
-            <select
-              value={preferredPlayerId ?? 'auto'}
-              onChange={(e) =>
-                onChangePreferredPlayer(
-                  e.target.value === 'auto' ? null : e.target.value
-                )
-              }
-              className="rounded-lg border border-white/15 bg-[#0A0E15] px-2.5 py-1 text-xs text-white focus:outline-none focus:border-sky-400"
-            >
-              <option value="auto">Tự động nhận diện tất cả</option>
-              {TSUBASA_PLAYERS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} (#{p.number})
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+    <>
+      <BroadcastModal
+        title="Phòng Giả Lập Captain Tsubasa"
+        subtitle="Tách biệt hoàn toàn khỏi vật lý game gốc · Giả lập cầu thủ & nhận diện tuyệt kỹ"
+        icon={<Flame className="h-5 w-5 text-orange-400" />}
+        accentHex="#0EA5E9"
+        maxWidthClass="max-w-5xl"
+        closeLabel="Đóng phòng giả lập Tsubasa"
+        onClose={onClose}
+      >
+        <BroadcastTabBar
+          tabs={tabs}
+          activeTab={tab}
+          onChange={setTab}
+          rightSlot={
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <span className="hidden sm:inline text-slate-400">Ưu tiên:</span>
+              <select
+                value={preferredPlayerId ?? 'auto'}
+                onChange={(e) =>
+                  onChangePreferredPlayer(
+                    e.target.value === 'auto' ? null : e.target.value
+                  )
+                }
+                className="min-h-[34px] rounded-xl border border-white/15 bg-[#060910] px-2.5 py-1 text-xs text-white focus:border-sky-400 focus:outline-none"
+              >
+                <option value="auto">Tự động nhận diện tất cả</option>
+                {TSUBASA_PLAYERS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} (#{p.number})
+                  </option>
+                ))}
+              </select>
+            </label>
+          }
+        />
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="min-h-0 flex-1 overflow-y-auto broadcast-scroll p-4 sm:p-6">
           {tab === 'match' && (
             editingFormation ? (
               <FormationEditor
@@ -432,7 +401,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
               />
             ) : (
               <div className="space-y-5">
-                <div className="rounded-2xl border border-sky-400/30 bg-gradient-to-br from-[#0F243D] via-[#101827] to-[#231623] p-6 sm:p-8">
+                <div className="broadcast-card relative overflow-hidden rounded-2xl border-sky-400/35 bg-gradient-to-br from-[#0F243D] via-[#101827] to-[#231623] p-5 sm:p-8">
                   <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
                     <div className="max-w-2xl space-y-2.5">
                       <p className="font-mono text-[11px] font-bold uppercase tracking-widest text-sky-300">
@@ -448,10 +417,10 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                         <strong> Theo cầu thủ</strong>, <strong>Theo bóng</strong>, <strong>Theo cầu môn</strong> hoặc <strong>Free</strong>.
                       </p>
                       <div className="flex flex-wrap items-center gap-3 pt-1 font-mono text-[11px] text-slate-300">
-                        <span className="rounded-md border border-sky-400/30 bg-sky-500/10 px-2.5 py-1 text-sky-200">
+                        <span className="rounded-lg border border-sky-400/35 bg-sky-500/12 px-2.5 py-1 text-sky-200 font-bold">
                           Nankatsu: {formations.homePresetId.toUpperCase()}
                         </span>
-                        <span className="rounded-md border border-orange-400/30 bg-orange-500/10 px-2.5 py-1 text-orange-200">
+                        <span className="rounded-lg border border-orange-400/35 bg-orange-500/12 px-2.5 py-1 text-orange-200 font-bold">
                           All-Stars: {formations.awayPresetId.toUpperCase()}
                         </span>
                         <span className="text-slate-400">
@@ -464,7 +433,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => onStart3DMatch?.(formations)}
-                        className="flex items-center justify-center gap-2 rounded-xl bg-sky-500 px-6 py-3.5 text-sm font-extrabold text-slate-950 shadow-lg shadow-sky-500/20 transition-colors hover:bg-sky-400 cursor-pointer whitespace-nowrap"
+                        className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-sky-500 px-6 py-3 text-sm font-extrabold text-slate-950 shadow-lg shadow-sky-500/20 transition-colors hover:bg-sky-400 cursor-pointer whitespace-nowrap"
                       >
                         <Play className="h-4 w-4 fill-current" />
                         <span>Vào Sân 3D Xem Ngay</span>
@@ -472,7 +441,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditingFormation(true)}
-                        className="flex items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-5 py-2.5 text-xs font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
+                        className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-5 py-2.5 text-xs font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
                       >
                         <Users className="h-4 w-4" />
                         <span>Sắp xếp đội hình 6v6</span>
@@ -502,9 +471,9 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                   ].map((item) => (
                     <div
                       key={item.title}
-                      className="rounded-xl border border-white/10 bg-[#131926] p-4"
+                      className="broadcast-card rounded-2xl p-4"
                     >
-                      <p className="font-display text-lg font-bold text-sky-300">
+                      <p className="font-display text-lg font-extrabold text-sky-300">
                         {item.title}
                       </p>
                       <p className="mt-1 text-xs leading-relaxed text-slate-400">
@@ -518,10 +487,9 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
           )}
 
           {tab === 'simulator' && (
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              {/* Cột trái: Canvas giả lập quỹ đạo & Kết quả nhận diện */}
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
               <div className="space-y-4 lg:col-span-7">
-                <div className="overflow-hidden rounded-xl border border-white/12 bg-[#0A0E15]">
+                <div className="broadcast-card overflow-hidden rounded-2xl">
                   <canvas
                     ref={canvasRef}
                     width={640}
@@ -530,10 +498,9 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                   />
                 </div>
 
-                {/* Khung kết quả nhận diện skill */}
                 <div
-                  className="rounded-xl border bg-[#131926] p-4"
-                  style={{ borderColor: `${liveRecognition.topMatch.skill.auraHex}55` }}
+                  className="broadcast-card rounded-2xl p-4"
+                  style={{ borderColor: `${liveRecognition.topMatch.skill.auraHex}66` }}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -549,14 +516,29 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                       >
                         {liveRecognition.topMatch.skill.name}
                       </h3>
-                      <p className="text-xs font-medium text-slate-200">
+                      <p className="text-xs font-semibold text-slate-200">
                         {liveRecognition.topMatch.skill.viName}
                         {liveRecognition.topMatch.skill.japaneseName
                           ? ` · ${liveRecognition.topMatch.skill.japaneseName}`
                           : ''}
                       </p>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewAuraOverlay({
+                            player: liveRecognition.topMatch.player,
+                            skill: liveRecognition.topMatch.skill,
+                            confidence: liveRecognition.topMatch.confidence,
+                            key: Date.now(),
+                          })
+                        }
+                        className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 px-3 py-2 text-xs font-bold text-sky-200 hover:bg-sky-500/25 cursor-pointer whitespace-nowrap"
+                      >
+                        <Flame className="h-3.5 w-3.5" />
+                        <span>Aura &amp; Comic SFX</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() =>
@@ -565,7 +547,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                             skill: liveRecognition.topMatch.skill,
                           })
                         }
-                        className="flex items-center gap-1.5 rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-orange-400 cursor-pointer whitespace-nowrap"
+                        className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-orange-500 px-3 py-2 text-xs font-extrabold text-slate-950 hover:bg-orange-400 cursor-pointer whitespace-nowrap"
                       >
                         <Film className="h-3.5 w-3.5" />
                         <span>
@@ -573,8 +555,10 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                         </span>
                       </button>
                       <div className="text-right">
-                        <p className="text-[11px] text-slate-400">Độ khớp skill</p>
-                        <p className="font-mono text-3xl font-extrabold tabular-nums text-white">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Độ khớp
+                        </p>
+                        <p className="font-mono text-2xl font-extrabold tabular-nums text-white">
                           {liveRecognition.topMatch.confidence}%
                         </p>
                       </div>
@@ -595,9 +579,8 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                   </div>
                 </div>
 
-                {/* Top 3 skill tương đồng */}
                 <div>
-                  <p className="text-xs font-semibold text-slate-300">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-300">
                     Các chiêu gần giống nhất
                   </p>
                   <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -606,16 +589,16 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                         key={alt.skill.id}
                         type="button"
                         onClick={() => handleLoadSkillToSim(alt.skill)}
-                        className="rounded-lg border border-white/10 bg-[#131926] p-2.5 text-left hover:border-white/25 cursor-pointer"
+                        className="broadcast-card rounded-xl p-3 text-left transition-colors hover:border-white/25 cursor-pointer"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span
-                            className="truncate font-display text-base font-bold"
+                            className="truncate font-display text-base font-extrabold"
                             style={{ color: alt.skill.auraHex }}
                           >
                             {alt.skill.name}
                           </span>
-                          <span className="font-mono text-xs tabular-nums text-slate-300">
+                          <span className="font-mono text-xs font-bold tabular-nums text-slate-300">
                             {alt.confidence}%
                           </span>
                         </div>
@@ -628,28 +611,26 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                 </div>
               </div>
 
-              {/* Cột phải: Bảng điều khiển cú sút thử */}
               <div className="flex flex-col justify-between space-y-4 lg:col-span-5">
-                <div className="space-y-4 rounded-xl border border-white/10 bg-[#131926] p-4">
+                <div className="broadcast-card space-y-4 rounded-2xl p-4">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-white">
+                    <h3 className="text-sm font-bold text-white">
                       Thông số cú sút giả lập
                     </h3>
                     <button
                       type="button"
                       onClick={() => setTelemetry(INITIAL_TELEMETRY)}
-                      className="flex items-center gap-1 text-xs text-slate-400 hover:text-white cursor-pointer"
+                      className="flex min-h-[30px] items-center gap-1 rounded-lg px-2 text-xs text-slate-400 hover:bg-white/8 hover:text-white cursor-pointer"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       <span>Đặt lại</span>
                     </button>
                   </div>
 
-                  {/* Lực sút */}
                   <div>
                     <div className="flex justify-between text-xs text-slate-300">
                       <span>Lực sút (Power)</span>
-                      <span className="font-mono tabular-nums text-white">
+                      <span className="font-mono font-bold tabular-nums text-white">
                         {Math.round(telemetry.power * 100)}%
                       </span>
                     </div>
@@ -668,11 +649,10 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                     />
                   </div>
 
-                  {/* Độ xoáy */}
                   <div>
                     <div className="flex justify-between text-xs text-slate-300">
                       <span>Độ xoáy (Spin Trái / Phải)</span>
-                      <span className="font-mono tabular-nums text-white">
+                      <span className="font-mono font-bold tabular-nums text-white">
                         {Math.round(telemetry.spin * 100)}%
                       </span>
                     </div>
@@ -691,11 +671,10 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                     />
                   </div>
 
-                  {/* Độ bổng */}
                   <div>
                     <div className="flex justify-between text-xs text-slate-300">
                       <span>Độ bổng (Loft)</span>
-                      <span className="font-mono tabular-nums text-white">
+                      <span className="font-mono font-bold tabular-nums text-white">
                         {Math.round(telemetry.loft * 100)}%
                       </span>
                     </div>
@@ -714,11 +693,10 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                     />
                   </div>
 
-                  {/* Góc đặt & cạnh chạm */}
                   <div>
                     <div className="flex justify-between text-xs text-slate-300">
                       <span>Góc sút (Angle)</span>
-                      <span className="font-mono tabular-nums text-white">
+                      <span className="font-mono font-bold tabular-nums text-white">
                         {telemetry.angleDeg}°
                       </span>
                     </div>
@@ -737,10 +715,9 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                     />
                   </div>
 
-                  {/* Kỹ thuật bóng */}
                   <div>
                     <p className="text-xs text-slate-300">Kiểu tiếp xúc bóng</p>
-                    <div className="mt-1.5 grid grid-cols-3 gap-1.5 rounded-lg bg-[#0A0E15] p-1">
+                    <div className="mt-1.5 grid grid-cols-3 gap-1.5 rounded-xl border border-white/10 bg-[#060910] p-1">
                       {TECHNIQUE_LABELS.map((opt) => (
                         <button
                           key={opt.id}
@@ -751,7 +728,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                               technique: opt.id,
                             }))
                           }
-                          className={`rounded-md py-1.5 text-xs font-semibold cursor-pointer ${
+                          className={`min-h-[34px] rounded-lg py-1.5 text-xs font-bold cursor-pointer ${
                             telemetry.technique === opt.id
                               ? 'bg-sky-600 text-white'
                               : 'text-slate-300 hover:text-white'
@@ -766,16 +743,15 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => triggerTestKick()}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 py-2.5 text-sm font-bold text-white hover:bg-sky-500 cursor-pointer"
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 py-2.5 text-sm font-extrabold text-white transition-colors hover:bg-sky-500 cursor-pointer"
                   >
                     <Play className="h-4 w-4" />
                     <span>Sút thử &amp; nhận diện skill</span>
                   </button>
                 </div>
 
-                {/* Lịch sử nhận diện gần nhất */}
-                <div className="rounded-xl border border-white/10 bg-[#131926] p-4">
-                  <p className="text-xs font-semibold text-slate-300">
+                <div className="broadcast-card rounded-2xl p-4">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-300">
                     Lịch sử cú sút thử ({history.length})
                   </p>
                   {history.length === 0 ? (
@@ -787,10 +763,10 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                       {history.map((item, idx) => (
                         <div
                           key={`${item.detectedAt}_${idx}`}
-                          className="flex items-center justify-between text-xs border-b border-white/6 pb-1 last:border-b-0 last:pb-0"
+                          className="flex items-center justify-between border-b border-white/6 pb-1.5 text-xs last:border-b-0 last:pb-0"
                         >
                           <span
-                            className="font-semibold"
+                            className="font-bold"
                             style={{ color: item.topMatch.skill.auraHex }}
                           >
                             {item.topMatch.skill.name}
@@ -814,44 +790,69 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
 
           {tab === 'roster' && (
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              {/* Danh sách 10 cầu thủ */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:col-span-7">
+              {/* Danh sách cầu thủ Tsubasa với khung ánh kim & hào quang nguyên tố */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-7">
                 {TSUBASA_PLAYERS.map((p) => {
                   const active = p.id === selectedRosterId;
+                  const auraHex = p.skills[0]?.auraHex ?? '#38BDF8';
+                  const isAce = p.ovr >= 94;
                   return (
                     <button
                       key={p.id}
                       type="button"
                       onClick={() => setSelectedRosterId(p.id)}
-                      className={`flex items-center gap-3.5 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
-                        active
-                          ? 'border-sky-400 bg-sky-500/12'
-                          : 'border-white/10 bg-[#131926] hover:border-white/25'
+                      className={`broadcast-card group relative flex min-h-[92px] items-center gap-3.5 overflow-hidden rounded-2xl p-3.5 text-left transition-all cursor-pointer ${
+                        active ? 'bg-sky-500/12' : 'hover:border-white/25'
                       }`}
+                      style={{
+                        borderColor: active ? auraHex : `${auraHex}42`,
+                        boxShadow: active
+                          ? `0 0 24px ${auraHex}2E, inset 0 1px 0 ${auraHex}45`
+                          : `inset 0 1px 0 ${auraHex}20`,
+                      }}
                     >
+                      {/* Metallic anime card emblem */}
                       <div
-                        className="flex h-14 w-12 shrink-0 flex-col items-center justify-center rounded-lg border border-white/20"
+                        className="relative flex h-16 w-14 shrink-0 flex-col items-center justify-center overflow-hidden rounded-xl border-2 shadow-lg transition-transform duration-200 group-hover:scale-[1.04]"
                         style={{
-                          background: `linear-gradient(160deg, ${p.jerseyPrimary}, ${p.jerseySecondary})`,
+                          background: `linear-gradient(155deg, ${p.jerseyPrimary}, ${p.jerseySecondary})`,
+                          borderColor: isAce ? '#F59E0B' : auraHex,
                           color: p.textColor ?? '#FFFFFF',
                         }}
                       >
-                        <span className="text-[9px] font-bold">{p.position}</span>
-                        <span className="font-display text-2xl font-extrabold leading-none">
+                        <div className="card-foil-sweep pointer-events-none absolute inset-0" />
+                        <span className="relative z-10 font-mono text-[9px] font-extrabold tracking-wider opacity-90">
+                          {p.position}
+                        </span>
+                        <span className="relative z-10 font-display text-2xl font-extrabold leading-none">
                           {p.number}
                         </span>
                       </div>
+
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-display text-lg font-bold text-white">
+                          <span className="truncate font-display text-lg font-extrabold text-white">
                             {p.name}
                           </span>
-                          <span className="font-mono text-xs font-bold tabular-nums text-amber-300">
+                          <span
+                            className="shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-xs font-extrabold tabular-nums"
+                            style={{
+                              borderColor: `${auraHex}55`,
+                              color: isAce ? '#FCD34D' : auraHex,
+                              backgroundColor: 'rgba(6, 9, 16, 0.7)',
+                            }}
+                          >
                             {p.ovr}
                           </span>
                         </div>
-                        <p className="truncate text-[11px] text-slate-400">
-                          {p.team} · {p.skills.length} skill
+                        <p className="truncate text-[11px] font-medium text-slate-300">
+                          {p.team}
+                        </p>
+                        <p
+                          className="mt-0.5 truncate text-[11px] font-semibold"
+                          style={{ color: auraHex }}
+                        >
+                          {p.skills[0]?.name} · {p.skills.length} skill
                         </p>
                       </div>
                     </button>
@@ -860,27 +861,40 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
               </div>
 
               {/* Chi tiết cầu thủ & Skill */}
-              <div className="space-y-4 rounded-xl border border-white/12 bg-[#131926] p-5 lg:col-span-5">
+              <div
+                className="broadcast-card space-y-4 rounded-2xl p-5 lg:col-span-5"
+                style={{
+                  borderColor: `${selectedPrimaryAura}55`,
+                  boxShadow: `0 12px 32px rgba(0,0,0,0.45), inset 0 1px 0 ${selectedPrimaryAura}35`,
+                }}
+              >
                 <div className="flex items-center gap-4">
                   <div
-                    className="flex h-16 w-14 shrink-0 flex-col items-center justify-center rounded-lg border border-white/25"
+                    className="relative flex h-20 w-16 shrink-0 flex-col items-center justify-center overflow-hidden rounded-xl border-2 shadow-xl"
                     style={{
-                      background: `linear-gradient(160deg, ${selectedPlayer.jerseyPrimary}, ${selectedPlayer.jerseySecondary})`,
+                      background: `linear-gradient(155deg, ${selectedPlayer.jerseyPrimary}, ${selectedPlayer.jerseySecondary})`,
+                      borderColor: selectedPrimaryAura,
                       color: selectedPlayer.textColor ?? '#FFFFFF',
                     }}
                   >
-                    <span className="text-[10px] font-bold">
+                    <div className="card-foil-sweep pointer-events-none absolute inset-0" />
+                    <span className="relative z-10 font-mono text-[10px] font-extrabold">
                       {selectedPlayer.position}
                     </span>
-                    <span className="font-display text-3xl font-extrabold leading-none">
+                    <span className="relative z-10 font-display text-3xl font-extrabold leading-none">
                       {selectedPlayer.number}
                     </span>
                   </div>
-                  <div>
-                    <h3 className="font-display text-2xl font-extrabold text-white">
-                      {selectedPlayer.name}
-                    </h3>
-                    <p className="text-xs text-sky-300">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="truncate font-display text-2xl font-extrabold text-white">
+                        {selectedPlayer.name}
+                      </h3>
+                      <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 font-mono text-xs font-extrabold text-amber-300 tabular-nums">
+                        OVR {selectedPlayer.ovr}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-sky-300">
                       {selectedPlayer.viNickname}
                     </p>
                     <p className="text-[11px] text-slate-400">
@@ -893,7 +907,6 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                   {selectedPlayer.bio}
                 </p>
 
-                {/* Chỉ số */}
                 <div className="space-y-2 border-y border-white/10 py-3">
                   {[
                     { label: 'Lực sút', val: selectedPlayer.stats.power, color: '#F97316' },
@@ -903,38 +916,38 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                   ].map((st) => (
                     <div key={st.label} className="flex items-center gap-3 text-xs">
                       <span className="w-16 text-slate-400">{st.label}</span>
-                      <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#0A0E15]">
+                      <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[#060910]">
                         <div
-                          className="h-full"
+                          className="h-full rounded-full"
                           style={{ width: `${st.val}%`, backgroundColor: st.color }}
                         />
                       </div>
-                      <span className="w-7 text-right font-mono tabular-nums text-white">
+                      <span className="w-7 text-right font-mono font-bold tabular-nums text-white">
                         {st.val}
                       </span>
                     </div>
                   ))}
                 </div>
 
-                {/* Danh sách skill đặc trưng */}
                 <div className="space-y-2.5">
-                  <p className="text-xs font-semibold text-white">
+                  <p className="text-xs font-bold uppercase tracking-wider text-white">
                     Tuyệt kỹ đặc trưng
                   </p>
                   {selectedPlayer.skills.map((skill) => (
                     <div
                       key={skill.id}
-                      className="rounded-lg border border-white/10 bg-[#0A0E15] p-3"
+                      className="rounded-xl border border-white/10 bg-[#080C14] p-3.5"
+                      style={{ borderColor: `${skill.auraHex}38` }}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div>
+                        <div className="min-w-0">
                           <p
-                            className="font-display text-lg font-extrabold"
+                            className="font-display text-lg font-extrabold leading-tight"
                             style={{ color: skill.auraHex }}
                           >
                             {skill.name}
                           </p>
-                          <p className="text-[11px] text-slate-300">
+                          <p className="text-[11px] font-medium text-slate-300">
                             {skill.viName}
                           </p>
                         </div>
@@ -947,7 +960,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                                 skill,
                               })
                             }
-                            className="flex items-center gap-1 rounded-md border border-orange-400/40 bg-orange-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-orange-200 hover:bg-orange-500/25 cursor-pointer whitespace-nowrap"
+                            className="flex min-h-[34px] items-center gap-1 rounded-lg border border-orange-400/40 bg-orange-500/15 px-2.5 py-1.5 text-[11px] font-bold text-orange-200 hover:bg-orange-500/25 cursor-pointer whitespace-nowrap"
                           >
                             <Film className="h-3 w-3" />
                             <span>Video</span>
@@ -955,13 +968,13 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleLoadSkillToSim(skill)}
-                            className="rounded-md bg-sky-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-500 cursor-pointer whitespace-nowrap"
+                            className="min-h-[34px] rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-sky-500 cursor-pointer whitespace-nowrap"
                           >
                             Thử skill
                           </button>
                         </div>
                       </div>
-                      <p className="mt-1.5 text-[11px] text-slate-400">
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
                         {skill.description}
                       </p>
                     </div>
@@ -972,9 +985,9 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
           )}
 
           {tab === 'rules' && (
-            <div className="space-y-6">
-              <div className="rounded-xl border border-amber-400/25 bg-[#131926] p-5">
-                <h3 className="font-display text-2xl font-bold text-white">
+            <div className="space-y-5">
+              <div className="broadcast-card rounded-2xl border-amber-400/25 p-5">
+                <h3 className="font-display text-2xl font-extrabold text-white">
                   Định nghĩa Sút biên, Phạt góc &amp; Tình huống bóng chết
                 </h3>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
@@ -989,10 +1002,10 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                   {SET_PIECE_RULES.map((rule) => (
                     <div
                       key={rule.type}
-                      className="rounded-xl border border-white/10 bg-[#0A0E15] p-4 space-y-1.5"
+                      className="space-y-1.5 rounded-xl border border-white/10 bg-[#080C14] p-4"
                     >
                       <div className="flex items-baseline justify-between gap-2">
-                        <h4 className="font-display text-lg font-bold text-white">
+                        <h4 className="font-display text-lg font-extrabold text-white">
                           {rule.viName}
                         </h4>
                         <span className="font-mono text-[11px] text-sky-300">
@@ -1016,14 +1029,14 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-white/12 bg-[#131926] p-5">
-                <h3 className="font-display text-2xl font-bold text-white">
+              <div className="broadcast-card rounded-2xl p-5">
+                <h3 className="font-display text-2xl font-extrabold text-white">
                   Đặc tả Hiệu ứng (VFX) &amp; Video Cut-in cho {ALL_TSUBASA_SKILLS.length} Skill
                 </h3>
                 <p className="mt-1 text-xs text-slate-400">
                   Mỗi tuyệt kỹ gồm 3 hồi cắt cảnh (5–10 giây) trước khi tung cú sút kèm vệt bóng, hạt sáng và độ rung riêng trên sân.
                 </p>
-                <div className="mt-4 overflow-x-auto">
+                <div className="mt-4 overflow-x-auto broadcast-scroll">
                   <table className="w-full min-w-[760px] text-left text-xs">
                     <thead>
                       <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400">
@@ -1042,7 +1055,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                           <tr key={skill.id} className="align-top">
                             <td className="py-3 pr-3">
                               <p
-                                className="font-display text-base font-bold"
+                                className="font-display text-base font-extrabold"
                                 style={{ color: spec.primaryColor }}
                               >
                                 {skill.name}
@@ -1058,14 +1071,14 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                             <td className="py-3 pr-3 font-mono text-[11px] text-slate-300 whitespace-nowrap">
                               x{spec.ballSpeedMultiplier} · xoáy {spec.curveForce} · rơi {spec.lateDropFactor}
                             </td>
-                            <td className="py-3 pr-3 text-[11px] text-slate-300 max-w-xs">
+                            <td className="max-w-xs py-3 pr-3 text-[11px] text-slate-300">
                               {spec.cinematicMotif}
                             </td>
                             <td className="py-3 text-right">
                               <button
                                 type="button"
                                 onClick={() => setPreviewCinematic({ player, skill })}
-                                className="inline-flex items-center gap-1 rounded-md bg-orange-500/20 border border-orange-400/40 px-2.5 py-1 text-[11px] font-semibold text-orange-200 hover:bg-orange-500/30 cursor-pointer whitespace-nowrap"
+                                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-orange-400/40 bg-orange-500/20 px-2.5 py-1 text-[11px] font-bold text-orange-200 hover:bg-orange-500/30 cursor-pointer whitespace-nowrap"
                               >
                                 <Film className="h-3 w-3" />
                                 <span>Xem</span>
@@ -1083,8 +1096,8 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
 
           {tab === 'overlay' && (
             <div className="mx-auto max-w-2xl space-y-5">
-              <div className="rounded-xl border border-white/12 bg-[#131926] p-6">
-                <h3 className="font-display text-2xl font-bold text-white">
+              <div className="broadcast-card rounded-2xl p-6">
+                <h3 className="font-display text-2xl font-extrabold text-white">
                   Nhận diện Skill khi sút trên bàn 3D
                 </h3>
                 <p className="mt-2 text-xs leading-relaxed text-slate-300">
@@ -1097,7 +1110,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
 
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-4">
                   <div>
-                    <p className="text-sm font-semibold text-white">
+                    <p className="text-sm font-bold text-white">
                       Trạng thái: {overlayEnabled ? 'Đang bật' : 'Đang tắt'}
                     </p>
                     <p className="text-xs text-slate-400">
@@ -1107,7 +1120,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleOverlay(!overlayEnabled)}
-                    className={`rounded-lg px-5 py-2.5 text-xs font-bold cursor-pointer ${
+                    className={`min-h-[42px] rounded-xl px-5 py-2.5 text-xs font-extrabold cursor-pointer ${
                       overlayEnabled
                         ? 'bg-rose-600 text-white hover:bg-rose-500'
                         : 'bg-sky-600 text-white hover:bg-sky-500'
@@ -1118,8 +1131,8 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-white/10 bg-[#131926] p-5 text-xs text-slate-300 space-y-2">
-                <p className="font-semibold text-white">Gợi ý tạo skill trên sân 3D</p>
+              <div className="broadcast-card space-y-2 rounded-2xl p-5 text-xs text-slate-300">
+                <p className="font-bold text-white">Gợi ý tạo skill trên sân 3D</p>
                 <p>· <strong>Drive Shot</strong>: Đặt thẻ gần bóng (bổng 50–80%), chọn kỹ thuật <strong>Dip</strong>, lực 75–88%.</p>
                 <p>· <strong>Tiger Shot</strong>: Đặt thẻ xa bóng (bổng thấp), sút thẳng lực mạnh &gt;86%.</p>
                 <p>· <strong>Razor Shot</strong>: Chỉnh <strong>Edge L/R</strong> tối đa, xoay góc 35–65°, lực trung bình cao.</p>
@@ -1128,7 +1141,7 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
             </div>
           )}
         </div>
-      </div>
+      </BroadcastModal>
 
       {previewCinematic && (
         <TsubasaSkillCinematic
@@ -1139,6 +1152,19 @@ export const TsubasaSimulatorModal: React.FC<TsubasaSimulatorModalProps> = ({
           onComplete={() => setPreviewCinematic(null)}
         />
       )}
-    </div>
+
+      {previewAuraOverlay && (
+        <div className="fixed inset-0 z-50 pointer-events-none">
+          <TsubasaAnimeVfxOverlay
+            player={previewAuraOverlay.player}
+            skill={previewAuraOverlay.skill}
+            confidence={previewAuraOverlay.confidence}
+            triggerKey={previewAuraOverlay.key}
+            durationMs={3400}
+            onComplete={() => setPreviewAuraOverlay(null)}
+          />
+        </div>
+      )}
+    </>
   );
 };

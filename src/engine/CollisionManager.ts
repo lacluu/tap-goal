@@ -44,7 +44,8 @@ export class CollisionManager {
     goalBlockers: GoalBlockerPanel[] = [],
     goalTargets: GoalTargetDef[] = [],
     hitTargetIds?: Set<string>,
-    dualGoal = false
+    dualGoal = false,
+    extraObstacle: CardCollider | null = null
   ): {
     scored: boolean;
     scoredGoalSide?: 'north' | 'south';
@@ -58,128 +59,10 @@ export class CollisionManager {
 
     // 1. Rotated 3D OBB card colliders (skipped cleanly if ball clears card height!)
     for (let i = 0; i < obstacles.length; i++) {
-      const card = obstacles[i];
-
-      // True 3D height clearance check: airborne ball flies over obstacle cards
-      if (ball.y - BALL_RADIUS >= card.height) {
-        continue;
-      }
-
-      const cosA = Math.cos(card.angle);
-      const sinA = Math.sin(card.angle);
-
-      const relX = ball.x - card.x;
-      const relZ = ball.z - card.z;
-
-      const localX = relX * cosA - relZ * sinA;
-      const localZ = relX * sinA + relZ * cosA;
-
-      const clampedX = Math.max(-card.halfW, Math.min(card.halfW, localX));
-      const clampedZ = Math.max(-card.halfD, Math.min(card.halfD, localZ));
-
-      const diffX = localX - clampedX;
-      const diffZ = localZ - clampedZ;
-      const distSq = diffX * diffX + diffZ * diffZ;
-
-      if (distSq < BALL_RADIUS * BALL_RADIUS) {
-        let localNx = 0;
-        let localNz = 0;
-        let pen = 0;
-
-        if (distSq > 1e-8) {
-          const dist = Math.sqrt(distSq);
-          localNx = diffX / dist;
-          localNz = diffZ / dist;
-          pen = BALL_RADIUS - dist;
-        } else {
-          const dxEdge = card.halfW - Math.abs(localX);
-          const dzEdge = card.halfD - Math.abs(localZ);
-          if (dxEdge < dzEdge) {
-            localNx = localX >= 0 ? 1 : -1;
-            pen = dxEdge + BALL_RADIUS;
-          } else {
-            localNz = localZ >= 0 ? 1 : -1;
-            pen = dzEdge + BALL_RADIUS;
-          }
-        }
-
-        const worldNx = localNx * cosA + localNz * sinA;
-        const worldNz = -localNx * sinA + localNz * cosA;
-
-        ball.x += worldNx * pen;
-        ball.z += worldNz * pen;
-
-        const vn = ball.vx * worldNx + ball.vz * worldNz;
-        if (vn < 0) {
-          const restitution = card.restitution;
-          const impactSpeed = Math.abs(vn);
-
-          const tx = -worldNz;
-          const tz = worldNx;
-          const vt = ball.vx * tx + ball.vz * tz;
-
-          if (card.role === 'teammate') {
-            // 2-touch wall-pass: redirect toward the goal mouth with crisp first-time pass pace
-            const prevVx = ball.vx - (1 + restitution) * vn * worldNx;
-            const prevVz = ball.vz - (1 + restitution) * vn * worldNz;
-            const refSpeed = Math.hypot(prevVx, prevVz);
-            const targetAngleX = Math.max(-1.05, Math.min(1.05, ball.x * 0.25));
-            const toGoalX = targetAngleX - ball.x;
-            const toGoalZ = TARGET_GOAL_Z - 0.5 - ball.z;
-            const toGoalLen = Math.max(0.001, Math.hypot(toGoalX, toGoalZ));
-            const gx = toGoalX / toGoalLen;
-            const gz = toGoalZ / toGoalLen;
-
-            const rx = refSpeed > 0.05 ? prevVx / refSpeed : gx;
-            const rz = refSpeed > 0.05 ? prevVz / refSpeed : gz;
-            const mixX = rx * 0.42 + gx * 0.58;
-            const mixZ = rz * 0.42 + gz * 0.58;
-            const mixLen = Math.max(0.001, Math.hypot(mixX, mixZ));
-            const passSpeed = Math.min(18.5, Math.max(11.5, refSpeed * 1.12));
-
-            ball.vx = (mixX / mixLen) * passSpeed;
-            ball.vz = (mixZ / mixLen) * passSpeed;
-            ball.vy = Math.max(ball.vy, 1.15);
-            ball.spinY *= 0.45;
-
-            card.hitFlash = Math.min(1, impactSpeed / 8);
-            card.tiltVelX -= worldNz * impactSpeed * 0.35;
-            card.tiltVelZ += worldNx * impactSpeed * 0.35;
-
-            events.push({
-              type: 'teammate_pass',
-              x: ball.x,
-              y: ball.y,
-              z: ball.z,
-              speed: passSpeed,
-              obstacleId: card.id,
-              bonusPoints: 150,
-            });
-          } else {
-            ball.vx -= (1 + restitution) * vn * worldNx;
-            ball.vz -= (1 + restitution) * vn * worldNz;
-
-            // Preserve geometric reflection angle cleanly across multi-card bounces
-            ball.spinY = Math.max(
-              -6.2,
-              Math.min(6.2, ball.spinY * 0.85 - vt * 0.018)
-            );
-
-            card.hitFlash = Math.min(1, impactSpeed / 10);
-            card.tiltVelX -= worldNz * impactSpeed * 0.35;
-            card.tiltVelZ += worldNx * impactSpeed * 0.35;
-
-            events.push({
-              type: 'card_hit',
-              x: ball.x,
-              y: ball.y,
-              z: ball.z,
-              speed: impactSpeed,
-              obstacleId: card.id,
-            });
-          }
-        }
-      }
+      this.resolveCardCollision(ball, obstacles[i], events);
+    }
+    if (extraObstacle) {
+      this.resolveCardCollision(ball, extraObstacle, events);
     }
 
     // 1b. 3D Goal-Mouth Blocker Panels (supports solid panels & curved quarter-ellipse corner cutouts)
@@ -573,6 +456,133 @@ export class CollisionManager {
     }
 
     return { scored, scoredGoalSide, outOfBounds, missReason };
+  }
+
+  private resolveCardCollision(
+    ball: BallBody,
+    card: CardCollider,
+    events: PhysicsEvent[]
+  ) {
+    // True 3D height clearance check: airborne ball flies over obstacle cards
+    if (ball.y - BALL_RADIUS >= card.height) {
+      return;
+    }
+
+    const cosA = Math.cos(card.angle);
+    const sinA = Math.sin(card.angle);
+
+    const relX = ball.x - card.x;
+    const relZ = ball.z - card.z;
+
+    const localX = relX * cosA - relZ * sinA;
+    const localZ = relX * sinA + relZ * cosA;
+
+    const clampedX = Math.max(-card.halfW, Math.min(card.halfW, localX));
+    const clampedZ = Math.max(-card.halfD, Math.min(card.halfD, localZ));
+
+    const diffX = localX - clampedX;
+    const diffZ = localZ - clampedZ;
+    const distSq = diffX * diffX + diffZ * diffZ;
+
+    if (distSq < BALL_RADIUS * BALL_RADIUS) {
+      let localNx = 0;
+      let localNz = 0;
+      let pen = 0;
+
+      if (distSq > 1e-8) {
+        const dist = Math.sqrt(distSq);
+        localNx = diffX / dist;
+        localNz = diffZ / dist;
+        pen = BALL_RADIUS - dist;
+      } else {
+        const dxEdge = card.halfW - Math.abs(localX);
+        const dzEdge = card.halfD - Math.abs(localZ);
+        if (dxEdge < dzEdge) {
+          localNx = localX >= 0 ? 1 : -1;
+          pen = dxEdge + BALL_RADIUS;
+        } else {
+          localNz = localZ >= 0 ? 1 : -1;
+          pen = dzEdge + BALL_RADIUS;
+        }
+      }
+
+      const worldNx = localNx * cosA + localNz * sinA;
+      const worldNz = -localNx * sinA + localNz * cosA;
+
+      ball.x += worldNx * pen;
+      ball.z += worldNz * pen;
+
+      const vn = ball.vx * worldNx + ball.vz * worldNz;
+      if (vn < 0) {
+        const restitution = card.restitution;
+        const impactSpeed = Math.abs(vn);
+
+        const tx = -worldNz;
+        const tz = worldNx;
+        const vt = ball.vx * tx + ball.vz * tz;
+
+        if (card.role === 'teammate') {
+          // 2-touch wall-pass: redirect toward the goal mouth with crisp first-time pass pace
+          const prevVx = ball.vx - (1 + restitution) * vn * worldNx;
+          const prevVz = ball.vz - (1 + restitution) * vn * worldNz;
+          const refSpeed = Math.hypot(prevVx, prevVz);
+          const targetAngleX = Math.max(-1.05, Math.min(1.05, ball.x * 0.25));
+          const toGoalX = targetAngleX - ball.x;
+          const toGoalZ = TARGET_GOAL_Z - 0.5 - ball.z;
+          const toGoalLen = Math.max(0.001, Math.hypot(toGoalX, toGoalZ));
+          const gx = toGoalX / toGoalLen;
+          const gz = toGoalZ / toGoalLen;
+
+          const rx = refSpeed > 0.05 ? prevVx / refSpeed : gx;
+          const rz = refSpeed > 0.05 ? prevVz / refSpeed : gz;
+          const mixX = rx * 0.42 + gx * 0.58;
+          const mixZ = rz * 0.42 + gz * 0.58;
+          const mixLen = Math.max(0.001, Math.hypot(mixX, mixZ));
+          const passSpeed = Math.min(18.5, Math.max(11.5, refSpeed * 1.12));
+
+          ball.vx = (mixX / mixLen) * passSpeed;
+          ball.vz = (mixZ / mixLen) * passSpeed;
+          ball.vy = Math.max(ball.vy, 1.15);
+          ball.spinY *= 0.45;
+
+          card.hitFlash = Math.min(1, impactSpeed / 8);
+          card.tiltVelX -= worldNz * impactSpeed * 0.35;
+          card.tiltVelZ += worldNx * impactSpeed * 0.35;
+
+          events.push({
+            type: 'teammate_pass',
+            x: ball.x,
+            y: ball.y,
+            z: ball.z,
+            speed: passSpeed,
+            obstacleId: card.id,
+            bonusPoints: 150,
+          });
+        } else {
+          ball.vx -= (1 + restitution) * vn * worldNx;
+          ball.vz -= (1 + restitution) * vn * worldNz;
+
+          // Preserve geometric reflection angle cleanly across multi-card bounces
+          ball.spinY = Math.max(
+            -6.2,
+            Math.min(6.2, ball.spinY * 0.85 - vt * 0.018)
+          );
+
+          card.hitFlash = Math.min(1, impactSpeed / 10);
+          card.tiltVelX -= worldNz * impactSpeed * 0.35;
+          card.tiltVelZ += worldNx * impactSpeed * 0.35;
+
+          events.push({
+            type: 'card_hit',
+            x: ball.x,
+            y: ball.y,
+            z: ball.z,
+            speed: impactSpeed,
+            obstacleId: card.id,
+          });
+        }
+      }
+    }
   }
 
   /**

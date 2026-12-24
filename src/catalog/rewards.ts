@@ -1,9 +1,10 @@
-import { SaveData } from '../types/game';
+import { DailyMissionCounters, SaveData } from '../types/game';
 import { countTotalCampaignStars } from './items';
 import {
   FO4_PLAYERS,
   getFo4Club,
   getFo4League,
+  getFo4PlayerById,
   getFo4Season,
 } from './fo4Catalog';
 
@@ -356,4 +357,311 @@ export function countClaimableEvents(save: SaveData): number {
   return GAME_EVENTS.filter(
     (evt) => !claimed.has(evt.id) && evt.getProgress(save) >= evt.target
   ).length;
+}
+
+export function createEmptyDailyMissions(
+  dateKey = getTodayLocalDateKey()
+): DailyMissionCounters {
+  return {
+    dateKey,
+    shotsTaken: 0,
+    goalsScored: 0,
+    skillPlays: 0,
+    matchesCleared: 0,
+    shopActions: 0,
+    claimedMissionIds: [],
+    claimedMilestoneIds: [],
+  };
+}
+
+export function normalizeDailyMissions(
+  save: SaveData,
+  todayKey = getTodayLocalDateKey()
+): DailyMissionCounters {
+  const raw = save.dailyMissions;
+  if (!raw || raw.dateKey !== todayKey) {
+    return createEmptyDailyMissions(todayKey);
+  }
+  return {
+    dateKey: todayKey,
+    shotsTaken: Math.max(0, raw.shotsTaken ?? 0),
+    goalsScored: Math.max(0, raw.goalsScored ?? 0),
+    skillPlays: Math.max(0, raw.skillPlays ?? 0),
+    matchesCleared: Math.max(0, raw.matchesCleared ?? 0),
+    shopActions: Math.max(0, raw.shopActions ?? 0),
+    claimedMissionIds: Array.isArray(raw.claimedMissionIds)
+      ? raw.claimedMissionIds
+      : [],
+    claimedMilestoneIds: Array.isArray(raw.claimedMilestoneIds)
+      ? raw.claimedMilestoneIds
+      : [],
+    dailyCardRewardId: raw.dailyCardRewardId,
+  };
+}
+
+export interface DailyMissionDef {
+  id: string;
+  title: string;
+  description: string;
+  unitLabel: string;
+  target: number;
+  activityPoints: number;
+  getProgress: (counters: DailyMissionCounters, save: SaveData) => number;
+  rewardText: string;
+  reward: RewardBundle;
+  accentHex: string;
+}
+
+export const DAILY_MISSIONS: DailyMissionDef[] = [
+  {
+    id: 'dm_shots_3',
+    title: 'Khởi Động Sân Cỏ',
+    description: 'Thực hiện 3 cú sút bóng ở bất kỳ chế độ chơi nào hôm nay.',
+    unitLabel: 'cú sút',
+    target: 3,
+    activityPoints: 25,
+    getProgress: (m) => m.shotsTaken,
+    rewardText: '+120 Xu',
+    reward: { points: 120 },
+    accentHex: '#38BDF8',
+  },
+  {
+    id: 'dm_goals_3',
+    title: 'Sát Thủ Vòng Cấm',
+    description: 'Ghi đủ 3 bàn thắng trong ngày để nhận Xu và Hộp quà.',
+    unitLabel: 'bàn thắng',
+    target: 3,
+    activityPoints: 25,
+    getProgress: (m) => m.goalsScored,
+    rewardText: '+180 Xu + 1 Hộp quà',
+    reward: { points: 180, giftBoxes: 1 },
+    accentHex: '#10B981',
+  },
+  {
+    id: 'dm_skill_2',
+    title: 'Bậc Thầy Kỹ Thuật',
+    description: 'Dùng sút xoáy Dip/Knuck, bật tường 1-2 hoặc sút trúng vòng thưởng 2 lần.',
+    unitLabel: 'pha kỹ thuật',
+    target: 2,
+    activityPoints: 25,
+    getProgress: (m) => m.skillPlays,
+    rewardText: '+160 Xu',
+    reward: { points: 160 },
+    accentHex: '#F59E0B',
+  },
+  {
+    id: 'dm_clear_1',
+    title: 'Chinh Chiến Hôm Nay',
+    description: 'Vượt 1 màn Challenge, Daily, Cup hoặc hoàn tất 1 trận 6v6 / Tsubasa.',
+    unitLabel: 'trận / màn',
+    target: 1,
+    activityPoints: 25,
+    getProgress: (m) => m.matchesCleared,
+    rewardText: '+220 Xu',
+    reward: { points: 220 },
+    accentHex: '#A78BFA',
+  },
+  {
+    id: 'dm_shop_checkin',
+    title: 'Điểm Danh & Cửa Hàng',
+    description: 'Điểm danh hôm nay hoặc mua / mở 1 vật phẩm trong Cửa Hàng.',
+    unitLabel: 'hoạt động',
+    target: 1,
+    activityPoints: 25,
+    getProgress: (m, save) =>
+      m.shopActions + (save.lastCheckInDate === m.dateKey ? 1 : 0),
+    rewardText: '+110 Xu',
+    reward: { points: 110 },
+    accentHex: '#FB7185',
+  },
+];
+
+export const DAILY_SPOTLIGHT_PLAYER_POOL: string[] = [
+  'fo4_14w_james',
+  'fo4_15_neymar',
+  'fo4_24ty_son',
+  'fo4_cu_saka',
+  'fo4_25ty_yamal',
+  'fo4_16ec_bale',
+  'fo4_21ty_lewa',
+  'fo4_22ty_kdb',
+  'fo4_icon_henry',
+  'nova_shop_10',
+  'solaris_event_9',
+  'cyclone_event_11',
+];
+
+export function resolveDailySpotlightPlayerId(
+  save: SaveData,
+  todayKey = getTodayLocalDateKey()
+): string {
+  const m = normalizeDailyMissions(save, todayKey);
+  if (m.dailyCardRewardId) return m.dailyCardRewardId;
+
+  const daySeed = todayKey
+    .split('-')
+    .reduce((acc, part) => acc * 31 + (Number(part) || 0), 7);
+  const owned = new Set(save.ownedItemIds ?? []);
+
+  for (let offset = 0; offset < DAILY_SPOTLIGHT_PLAYER_POOL.length; offset++) {
+    const idx = (daySeed + offset) % DAILY_SPOTLIGHT_PLAYER_POOL.length;
+    const candidate = DAILY_SPOTLIGHT_PLAYER_POOL[idx];
+    if (!owned.has(candidate)) {
+      return candidate;
+    }
+  }
+  return DAILY_SPOTLIGHT_PLAYER_POOL[daySeed % DAILY_SPOTLIGHT_PLAYER_POOL.length];
+}
+
+export function getDailyRewardCardDisplayName(playerId: string): string {
+  const fo4 = getFo4PlayerById(playerId);
+  if (fo4) return `${fo4.shortName} #${fo4.number} (${fo4.seasonCode})`;
+  if (playerId === 'nova_shop_10') return 'NOVA #10';
+  if (playerId === 'solaris_event_9') return 'SOLARIS #9';
+  if (playerId === 'cyclone_event_11') return 'CYCLONE #11';
+  return 'Thẻ Cầu Thủ';
+}
+
+export interface DailyActivityMilestoneDef {
+  id: string;
+  requiredPoints: number;
+  title: string;
+  rewardText: string;
+  points: number;
+  giftBoxes: number;
+  awardsDailyPlayerCard?: boolean;
+}
+
+export const DAILY_ACTIVITY_MILESTONES: DailyActivityMilestoneDef[] = [
+  {
+    id: 'dm_milestone_50',
+    requiredPoints: 50,
+    title: 'Rương Năng Động 50',
+    rewardText: '+200 Xu + 1 Hộp quà',
+    points: 200,
+    giftBoxes: 1,
+  },
+  {
+    id: 'dm_milestone_100',
+    requiredPoints: 100,
+    title: 'Rương Thẻ Ngôi Sao 100',
+    rewardText: '+250 Xu + Thẻ Cầu Thủ Ngôi Sao',
+    points: 250,
+    giftBoxes: 0,
+    awardsDailyPlayerCard: true,
+  },
+];
+
+export function getDailyActivityPoints(save: SaveData): number {
+  const m = normalizeDailyMissions(save);
+  const claimedSet = new Set(m.claimedMissionIds);
+  const sum = DAILY_MISSIONS.reduce(
+    (acc, def) => (claimedSet.has(def.id) ? acc + def.activityPoints : acc),
+    0
+  );
+  return Math.min(100, sum);
+}
+
+export interface CareerQuestDef {
+  id: string;
+  categoryLabel: string;
+  title: string;
+  description: string;
+  unitLabel: string;
+  target: number;
+  getProgress: (save: SaveData) => number;
+  rewardPoints: number;
+  rewardCardId: string;
+  accentHex: string;
+}
+
+export const CAREER_QUESTS: CareerQuestDef[] = [
+  {
+    id: 'quest_rookie_striker',
+    categoryLabel: 'Nhiệm vụ tân thủ',
+    title: 'Tân Binh Săn Bàn',
+    description: 'Ghi tổng cộng 5 bàn thắng ở bất kỳ chế độ chơi nào để chiêu mộ Torres 08E.',
+    unitLabel: 'bàn thắng',
+    target: 5,
+    getProgress: (save) => save.totalGoalsScored ?? 0,
+    rewardPoints: 250,
+    rewardCardId: 'fo4_08e_torres',
+    accentHex: '#F97316',
+  },
+  {
+    id: 'quest_curve_artist',
+    categoryLabel: 'Nhiệm vụ kỹ thuật',
+    title: 'Nghệ Nhân Bẻ Cong',
+    description: 'Tích lũy 6 pha bật tường 1-2 hoặc sút trúng vòng thưởng mục tiêu.',
+    unitLabel: 'kỹ thuật',
+    target: 6,
+    getProgress: (save) => (save.totalWallPasses ?? 0) + (save.totalTargetsHit ?? 0),
+    rewardPoints: 300,
+    rewardCardId: 'fo4_17_modric',
+    accentHex: '#38BDF8',
+  },
+  {
+    id: 'quest_campaign_star',
+    categoryLabel: 'Nhiệm vụ chiến dịch',
+    title: 'Chinh Phục Chiến Dịch',
+    description: 'Thu thập 15 sao ở chế độ Campaign để mở khóa thẻ Messi 10U.',
+    unitLabel: 'sao',
+    target: 15,
+    getProgress: (save) => countTotalCampaignStars(save),
+    rewardPoints: 380,
+    rewardCardId: 'fo4_10u_messi',
+    accentHex: '#60A5FA',
+  },
+  {
+    id: 'quest_card_collector',
+    categoryLabel: 'Nhiệm vụ bộ sưu tập',
+    title: 'Nhà Sưu Tập Thẻ Giấy',
+    description: 'Sở hữu ít nhất 4 trang bị hoặc thẻ cầu thủ trong kho để nhận Bellingham 24TY.',
+    unitLabel: 'vật phẩm',
+    target: 4,
+    getProgress: (save) => save.ownedItemIds?.length ?? 0,
+    rewardPoints: 350,
+    rewardCardId: 'fo4_24ty_bellingham',
+    accentHex: '#A78BFA',
+  },
+  {
+    id: 'quest_legend_xi',
+    categoryLabel: 'Nhiệm vụ huyền thoại',
+    title: 'Huyền Thoại Sân Cỏ',
+    description: 'Ghi đủ 25 bàn thắng hoặc giành 1 cúp Knockout để rước Zidane ICON.',
+    unitLabel: 'bàn thắng',
+    target: 25,
+    getProgress: (save) =>
+      Math.max(save.totalGoalsScored ?? 0, (save.cupTrophies ?? 0) * 25),
+    rewardPoints: 600,
+    rewardCardId: 'fo4_icon_zidane',
+    accentHex: '#FACC15',
+  },
+];
+
+export function countClaimableDailyMissions(save: SaveData): number {
+  const m = normalizeDailyMissions(save);
+  const claimedMissions = new Set(m.claimedMissionIds);
+  const missionReady = DAILY_MISSIONS.filter(
+    (def) => !claimedMissions.has(def.id) && def.getProgress(m, save) >= def.target
+  ).length;
+
+  const activityPts = getDailyActivityPoints(save);
+  const claimedMilestones = new Set(m.claimedMilestoneIds);
+  const milestoneReady = DAILY_ACTIVITY_MILESTONES.filter(
+    (ms) => !claimedMilestones.has(ms.id) && activityPts >= ms.requiredPoints
+  ).length;
+
+  return missionReady + milestoneReady;
+}
+
+export function countClaimableCareerQuests(save: SaveData): number {
+  const claimed = new Set(save.claimedQuestIds ?? []);
+  return CAREER_QUESTS.filter(
+    (q) => !claimed.has(q.id) && q.getProgress(save) >= q.target
+  ).length;
+}
+
+export function countClaimableQuestsAndMissions(save: SaveData): number {
+  return countClaimableDailyMissions(save) + countClaimableCareerQuests(save);
 }

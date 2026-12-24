@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Fo4ClubDef,
   Fo4LeagueDef,
@@ -22,6 +22,10 @@ interface Fo4PaperCardProps {
   fallbackAccent?: string;
   fallbackText?: string;
   compact?: boolean;
+  /** Bật nghiêng 3D tương tác theo con trỏ (mặc định bật ở chế độ chuẩn) */
+  interactive?: boolean;
+  /** Chế độ trưng bày lớn hơn (ví dụ màn hình mở quà) */
+  showcase?: boolean;
 }
 
 function getPatternOverlay(pattern: JerseyPattern, accent: string): React.CSSProperties {
@@ -67,7 +71,18 @@ export const Fo4PaperCard: React.FC<Fo4PaperCardProps> = ({
   fallbackAccent = '#93C5FD',
   fallbackText = '#FFFFFF',
   compact = false,
+  interactive = true,
+  showcase = false,
 }) => {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [tilt, setTilt] = useState<{ rx: number; ry: number; gx: number; gy: number; hovered: boolean }>({
+    rx: 0,
+    ry: 0,
+    gx: 50,
+    gy: 35,
+    hovered: false,
+  });
+
   const cardBg = season?.cardBg ?? fallbackPrimary;
   const cardBgEnd = season?.cardBgEnd ?? fallbackSecondary;
   const borderHex = season?.borderHex ?? fallbackAccent;
@@ -75,37 +90,86 @@ export const Fo4PaperCard: React.FC<Fo4PaperCardProps> = ({
   const textHex = season?.textHex ?? fallbackText;
   const badgeBg = season?.badgeBg ?? fallbackAccent;
   const badgeText = season?.badgeText ?? '#0F172A';
-  const foilHex = season?.foilHex ?? 'rgba(255,255,255,0.18)';
+  const foilHex = season?.foilHex ?? 'rgba(255,255,255,0.22)';
   const pattern: JerseyPattern = season?.pattern ?? 'sash';
 
   const displayBadge = season?.shortBadge ?? fallbackBadge;
   const displayName = player?.shortName ?? fallbackName;
   const displayNumber = player?.number ?? fallbackNumber;
-  const isLightCard = season?.code === 'ICON' || season?.code === 'ICON_TM';
+  const isIconTier = season?.code === 'ICON' || season?.code === 'ICON_TM';
+  const isPremiumTier =
+    isIconTier ||
+    season?.code === '25TY' ||
+    season?.code === '22TY' ||
+    season?.code === '21TY' ||
+    season?.code === 'CU' ||
+    season?.code === 'LN' ||
+    season?.code === 'BTB';
+
+  const enableTilt = interactive && !compact;
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!enableTilt || !cardRef.current) return;
+    const rect = cardRef.current.getBoundingClientRect();
+    const px = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const py = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    const ry = (px - 0.5) * 18;
+    const rx = (0.5 - py) * 16;
+    setTilt({
+      rx,
+      ry,
+      gx: Math.round(px * 100),
+      gy: Math.round(py * 100),
+      hovered: true,
+    });
+  };
+
+  const handlePointerLeave = () => {
+    if (!enableTilt) return;
+    setTilt({ rx: 0, ry: 0, gx: 50, gy: 35, hovered: false });
+  };
+
+  const widthClass = showcase
+    ? 'w-[146px]'
+    : compact
+    ? 'w-[100px]'
+    : 'w-[126px]';
+  const heightPx = showcase ? '176px' : compact ? '120px' : '150px';
 
   return (
     <div
-      className={`relative mx-auto flex flex-col items-center select-none ${
-        compact ? 'w-[104px]' : 'w-[126px]'
-      }`}
+      ref={cardRef}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
+      className={`relative mx-auto flex flex-col items-center select-none transition-transform duration-150 ease-out will-change-transform ${widthClass}`}
+      style={{
+        transform: enableTilt
+          ? `perspective(520px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg) scale(${
+              tilt.hovered ? 1.04 : 1
+            })`
+          : undefined,
+      }}
     >
       {/* Top cut-paper fold lip (tab đỉnh thẻ giấy) */}
       <div
-        className="h-1.5 w-[68%] rounded-t-sm border-x border-t opacity-90"
+        className="h-1.5 w-[68%] rounded-t-sm border-x border-t opacity-95"
         style={{
-          background: `linear-gradient(180deg, ${borderHex}55, ${cardBg})`,
-          borderColor: `${borderHex}AA`,
+          background: `linear-gradient(180deg, ${borderHex}66, ${cardBg})`,
+          borderColor: `${borderHex}BB`,
         }}
       />
 
       {/* Main folded cardstock standee */}
       <div
-        className="relative w-full overflow-hidden rounded-t-lg rounded-b-[4px] border-[1.5px] shadow-[0_8px_18px_rgba(0,0,0,0.5)]"
+        className="relative w-full overflow-hidden rounded-t-lg rounded-b-[4px] border-[1.5px]"
         style={{
-          height: compact ? '126px' : '150px',
+          height: heightPx,
           background: `linear-gradient(160deg, ${cardBg} 0%, ${cardBgEnd} 100%)`,
           borderColor: borderHex,
           color: textHex,
+          boxShadow: isPremiumTier
+            ? `0 12px 24px -6px rgba(0,0,0,0.65), 0 0 18px -4px ${borderHex}55`
+            : '0 10px 20px -6px rgba(0,0,0,0.58)',
         }}
       >
         {/* Subtle jersey / season pattern */}
@@ -114,21 +178,58 @@ export const Fo4PaperCard: React.FC<Fo4PaperCardProps> = ({
           style={getPatternOverlay(pattern, accentHex)}
         />
 
-        {/* Tactile paper fiber & diagonal foil sheen */}
+        {/* Metallic rarity corner brackets for ICON / Premium tiers */}
+        {isPremiumTier && (
+          <div className="pointer-events-none absolute inset-1.5 z-10 opacity-75">
+            <span
+              className="absolute left-0 top-0 h-2.5 w-2.5 border-l-2 border-t-2"
+              style={{ borderColor: borderHex }}
+            />
+            <span
+              className="absolute right-0 top-0 h-2.5 w-2.5 border-r-2 border-t-2"
+              style={{ borderColor: borderHex }}
+            />
+            <span
+              className="absolute bottom-7 left-0 h-2 w-2 border-b-2 border-l-2"
+              style={{ borderColor: borderHex }}
+            />
+            <span
+              className="absolute bottom-7 right-0 h-2 w-2 border-b-2 border-r-2"
+              style={{ borderColor: borderHex }}
+            />
+          </div>
+        )}
+
+        {/* Dynamic interactive metallic foil sheen */}
         <div
-          className="pointer-events-none absolute inset-0"
+          className="pointer-events-none absolute inset-0 transition-opacity duration-200"
           style={{
-            background: `linear-gradient(122deg, transparent 18%, ${foilHex} 40%, transparent 56%)`,
+            background: tilt.hovered
+              ? `radial-gradient(circle at ${tilt.gx}% ${tilt.gy}%, ${foilHex} 0%, rgba(255,255,255,0.08) 34%, transparent 65%)`
+              : `linear-gradient(122deg, transparent 18%, ${foilHex} 40%, transparent 56%)`,
           }}
         />
+
+        {/* Subtle animated metallic glint sweep for ICON / TOTY / Showcase cards */}
+        {(isPremiumTier || showcase) && (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden">
+            <div
+              className="card-foil-sweep absolute inset-y-0 w-10 opacity-45"
+              style={{
+                background:
+                  'linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent)',
+              }}
+            />
+          </div>
+        )}
 
         {/* Center vertical paper crease shadow */}
         <div
           className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2"
           style={{
-            background: isLightCard
+            background: isIconTier
               ? 'linear-gradient(90deg, rgba(60,40,10,0.12), rgba(255,255,255,0.45), rgba(60,40,10,0.08))'
-              : 'linear-gradient(90deg, rgba(0,0,0,0.28), rgba(255,255,255,0.14), rgba(0,0,0,0.18))',
+              : 'linear-gradient(90deg, rgba(0,0,0,0.28), rgba(255,255,255,0.16), rgba(0,0,0,0.18))',
           }}
         />
 
@@ -141,14 +242,14 @@ export const Fo4PaperCard: React.FC<Fo4PaperCardProps> = ({
                   {player.ovr}
                 </div>
                 <div
-                  className="text-[9px] font-bold tracking-wider uppercase opacity-90"
-                  style={{ color: isLightCard ? '#5C3B0C' : accentHex }}
+                  className="text-[9px] font-bold tracking-wider uppercase opacity-95"
+                  style={{ color: isIconTier ? '#5C3B0C' : accentHex }}
                 >
                   {player.position}
                 </div>
               </>
             ) : (
-              <div className="pt-0.5 text-[9px] font-extrabold tracking-widest uppercase opacity-85">
+              <div className="pt-0.5 text-[9px] font-extrabold tracking-widest uppercase opacity-90">
                 {displayBadge}
               </div>
             )}
@@ -168,18 +269,18 @@ export const Fo4PaperCard: React.FC<Fo4PaperCardProps> = ({
         {/* Center big jersey number */}
         <div className="relative z-10 flex flex-1 flex-col items-center justify-center pt-1.5">
           <div
-            className="relative flex h-12 w-12 items-center justify-center rounded-full border"
+            className="relative flex h-12 w-12 items-center justify-center rounded-full border shadow-inner"
             style={{
-              borderColor: `${borderHex}66`,
-              background: isLightCard ? 'rgba(255,255,255,0.38)' : 'rgba(0,0,0,0.24)',
+              borderColor: `${borderHex}88`,
+              background: isIconTier ? 'rgba(255,255,255,0.42)' : 'rgba(0,0,0,0.28)',
             }}
           >
             <span
               className="font-display text-3xl font-black leading-none tracking-tight tabular-nums"
               style={{
-                textShadow: isLightCard
-                  ? '0 1px 0 rgba(255,255,255,0.6)'
-                  : '0 2px 6px rgba(0,0,0,0.55)',
+                textShadow: isIconTier
+                  ? '0 1px 0 rgba(255,255,255,0.65)'
+                  : '0 2px 6px rgba(0,0,0,0.6)',
               }}
             >
               {displayNumber}
@@ -190,7 +291,7 @@ export const Fo4PaperCard: React.FC<Fo4PaperCardProps> = ({
             <span
               className="mt-1 rounded-xs px-1.5 py-[1px] text-[8px] font-bold tracking-widest uppercase opacity-90"
               style={{
-                backgroundColor: isLightCard ? 'rgba(28,20,6,0.12)' : 'rgba(255,255,255,0.12)',
+                backgroundColor: isIconTier ? 'rgba(28,20,6,0.12)' : 'rgba(255,255,255,0.14)',
               }}
             >
               {league.shortCode} · {player?.year ?? ''}
@@ -202,10 +303,10 @@ export const Fo4PaperCard: React.FC<Fo4PaperCardProps> = ({
         <div
           className="absolute inset-x-0 bottom-0 z-10 border-t px-1.5 py-1.5 text-center"
           style={{
-            borderColor: `${borderHex}66`,
-            background: isLightCard
-              ? 'linear-gradient(180deg, rgba(255,248,225,0.88), rgba(214,199,163,0.95))'
-              : 'linear-gradient(180deg, rgba(0,0,0,0.32), rgba(0,0,0,0.68))',
+            borderColor: `${borderHex}77`,
+            background: isIconTier
+              ? 'linear-gradient(180deg, rgba(255,248,225,0.9), rgba(214,199,163,0.96))'
+              : 'linear-gradient(180deg, rgba(0,0,0,0.34), rgba(0,0,0,0.72))',
           }}
         >
           <div className="truncate font-display text-[11px] font-black tracking-wide uppercase leading-none">
